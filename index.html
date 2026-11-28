@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMPL-LVL</title>
+<style>
+:root{--bg:#121316;--panel:#1b1d22;--edge:#2a2d34;--ink:#e8e9ec;--dim:#8a8f99;--acc:#ff4d6d;--ok:#4dd6a0;--warn:#ffc04d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif;display:flex;justify-content:center;padding:24px 16px}
+.plug{width:100%;max-width:980px;background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:18px;display:grid;gap:16px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:22px;letter-spacing:.12em}h1 b{color:var(--acc)}
+.sub{color:var(--dim);font-size:12px}
+.sp{flex:1}
+button,label.file{background:#262931;color:var(--ink);border:1px solid var(--edge);border-radius:8px;padding:7px 12px;cursor:pointer;font:inherit}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+input[type=file]{display:none}
+.main{display:grid;grid-template-columns:60px 1fr 60px;gap:12px}
+.meter{background:#0d0e11;border:1px solid var(--edge);border-radius:8px;position:relative;height:260px;overflow:hidden}
+.meter .fill{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(to top,var(--ok),var(--warn) 80%,var(--acc))}
+.meter .tgt{position:absolute;left:0;right:0;height:2px;background:#fff8}
+.meter span{position:absolute;top:4px;width:100%;text-align:center;font-size:11px;color:var(--dim)}
+.center{display:grid;gap:12px;grid-template-rows:auto 1fr}
+.bands{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;height:150px}
+.band{background:#0d0e11;border:1px solid var(--edge);border-radius:8px;position:relative;overflow:hidden}
+.band .bar{position:absolute;left:20%;right:20%;background:var(--acc);opacity:.85}
+.band .zero{position:absolute;top:50%;left:0;right:0;height:1px;background:#fff4}
+.band .lbl{position:absolute;bottom:3px;width:100%;text-align:center;font-size:11px;color:var(--dim)}
+.band .val{position:absolute;top:3px;width:100%;text-align:center;font-size:11px}
+canvas{width:100%;height:100px;background:#0d0e11;border:1px solid var(--edge);border-radius:8px;display:block}
+.ctrls{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}
+.c{background:#15171b;border:1px solid var(--edge);border-radius:8px;padding:10px}
+.c div{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+.c div b{color:var(--ink);font-weight:600}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.note{color:var(--dim);font-size:12px}
+@media(max-width:600px){.main{grid-template-columns:40px 1fr 40px}.bands{height:120px}}
+</style>
+</head>
+<body>
+<div class="plug">
+  <header>
+    <h1>SMPL<b>-</b>LVL</h1>
+    <span class="sub">pink-noise referenced vocal leveller</span>
+    <span class="sp"></span>
+    <label class="file">Load vocal…<input id="file" type="file" accept="audio/*"></label>
+    <button id="play">Play</button>
+    <button id="bypass">Bypass</button>
+  </header>
+
+  <div class="main">
+    <div class="meter" id="mIn"><span>IN</span><div class="fill"></div><div class="tgt"></div></div>
+    <div class="center">
+      <div class="bands" id="bands"></div>
+      <canvas id="wave" width="1600" height="200"></canvas>
+    </div>
+    <div class="meter" id="mOut"><span>OUT</span><div class="fill"></div><div class="tgt"></div></div>
+  </div>
+
+  <div class="ctrls" id="ctrls"></div>
+  <p class="note">How it works: an internal pink-noise generator runs at a fixed reference level through the same band splitter as the vocal.
+  Each band of the vocal is compared to the matching band of the pink reference, and a smoothed gain pulls it toward that target —
+  broadband level (the "ride") plus a partial per-band tonal balance (the "shape"). Signal below the gate is held, so breaths and silence aren't pumped up.
+  Waveform: top = input, bottom = output.</p>
+</div>
+
+<script>
+const BANDS=[{f:150,n:'150'},{f:400,n:'400'},{f:1000,n:'1k'},{f:2800,n:'2.8k'},{f:7000,n:'7k'}];
+const P={
+  target:{l:'Target',min:-36,max:-6,v:-18,u:'dB'},
+  range:{l:'Range ±',min:0,max:24,v:12,u:'dB'},
+  speed:{l:'Speed',min:10,max:1000,v:150,u:'ms'},
+  shape:{l:'Shape',min:0,max:100,v:30,u:'%'},
+  gate:{l:'Gate',min:-80,max:-30,v:-50,u:'dB'},
+  out:{l:'Output',min:-12,max:12,v:0,u:'dB'},
+};
+const ctrls=document.getElementById('ctrls');
+for(const k in P){const p=P[k];const d=document.createElement('div');d.className='c';
+  d.innerHTML=`<div>${p.l}<b id="v_${k}">${p.v} ${p.u}</b></div><input type="range" min="${p.min}" max="${p.max}" value="${p.v}">`;
+  d.querySelector('input').oninput=e=>{p.v=+e.target.value;document.getElementById('v_'+k).textContent=p.v+' '+p.u};
+  ctrls.appendChild(d);}
+const bandsEl=document.getElementById('bands');
+BANDS.forEach(b=>{const e=document.createElement('div');e.className='band';
+  e.innerHTML=`<div class="zero"></div><div class="bar"></div><div class="val">0.0</div><div class="lbl">${b.n}</div>`;
+  b.el=e;bandsEl.appendChild(e);});
+
+let ctx,src,buf,playing=false,bypass=false,N;
+const db=x=>20*Math.log10(Math.max(x,1e-9)), lin=d=>Math.pow(10,d/20);
+
+function build(){
+  ctx=new AudioContext();
+  // ---- pink noise reference (Paul Kellett filter), fixed level ----
+  const len=ctx.sampleRate*4,nb=ctx.createBuffer(1,len,ctx.sampleRate),d=nb.getChannelData(0);
+  let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0;
+  for(let i=0;i<len;i++){const w=Math.random()*2-1;
+    b0=.99886*b0+w*.0555179;b1=.99332*b1+w*.0750759;b2=.969*b2+w*.153852;
+    b3=.8665*b3+w*.3104856;b4=.55*b4+w*.5329522;b5=-.7616*b5-w*.016898;
+    d[i]=(b0+b1+b2+b3+b4+b5+b6+w*.5362)*.11;b6=w*.115926;}
+  const pink=ctx.createBufferSource();pink.buffer=nb;pink.loop=true;
+  const pinkGain=ctx.createGain();pink.connect(pinkGain);
+  const sink=ctx.createGain();sink.gain.value=0;sink.connect(ctx.destination); // keeps analysers pulled, silent
+
+  const inBus=ctx.createGain();
+  const mk=(node)=>{const a=ctx.createAnalyser();a.fftSize=2048;node.connect(a);a.connect(sink);return a};
+  N={pink,pinkGain,inBus,inA:mk(inBus),pinkA:mk(pinkGain),vb:[],pb:[],eq:[]};
+  // matching band splitters for vocal and pink reference
+  BANDS.forEach(b=>{
+    const f1=ctx.createBiquadFilter();f1.type='bandpass';f1.frequency.value=b.f;f1.Q.value=1.2;inBus.connect(f1);N.vb.push(mk(f1));
+    const f2=ctx.createBiquadFilter();f2.type='bandpass';f2.frequency.value=b.f;f2.Q.value=1.2;pinkGain.connect(f2);N.pb.push(mk(f2));
+  });
+  // correction path: broadband ride gain -> per-band peaking EQ -> output
+  N.ride=ctx.createGain();inBus.connect(N.ride);let last=N.ride;
+  BANDS.forEach(b=>{const e=ctx.createBiquadFilter();e.type='peaking';e.frequency.value=b.f;e.Q.value=1;last.connect(e);last=e;N.eq.push(e)});
+  N.out=ctx.createGain();last.connect(N.out);N.dry=ctx.createGain();inBus.connect(N.dry);
+  N.outA=mk(N.out);N.out.connect(ctx.destination);N.dry.connect(ctx.destination);N.dry.gain.value=0;
+  pink.start();
+  N.tmp=new Float32Array(2048);
+  N.state={ride:0,band:BANDS.map(()=>0)};
+  requestAnimationFrame(tick);
+}
+function rms(a){a.getFloatTimeDomainData(N.tmp);let s=0;for(const x of N.tmp)s+=x*x;return Math.sqrt(s/N.tmp.length)}
+
+const wave=document.getElementById('wave'),wg=wave.getContext('2d');let wx=0;
+function tick(){
+  requestAnimationFrame(tick);
+  const t=ctx.currentTime, tc=P.speed.v/1000/3;
+  // reference: pink noise held at the Target level
+  N.pinkGain.gain.setTargetAtTime(lin(P.target.v)/0.12,t,.05);
+  const inL=db(rms(N.inA)), refL=db(rms(N.pinkA));
+  const st=N.state, gated=inL<P.gate.v||!playing;
+  if(!gated){
+    // broadband ride: match vocal loudness to pink reference
+    const want=Math.max(-P.range.v,Math.min(P.range.v,refL-inL));
+    st.ride+= (want-st.ride)*0.25;
+    // per-band shape: deviation of each vocal band from pink's band balance
+    const vb=N.vb.map(a=>db(rms(a))-inL), pb=N.pb.map(a=>db(rms(a))-refL);
+    BANDS.forEach((b,i)=>{const w=Math.max(-P.range.v/2,Math.min(P.range.v/2,(pb[i]-vb[i])*P.shape.v/100));
+      st.band[i]+= (w-st.band[i])*0.15;});
+  }
+  N.ride.gain.setTargetAtTime(bypass?1:lin(st.ride),t,tc);
+  N.eq.forEach((e,i)=>e.gain.setTargetAtTime(bypass?0:st.band[i],t,tc));
+  N.out.gain.setTargetAtTime(bypass?0:lin(P.out.v),t,.02);
+  N.dry.gain.setTargetAtTime(bypass?1:0,t,.02);
+  const outL=db(rms(N.outA));
+  meter('mIn',inL);meter('mOut',bypass?inL:outL);
+  BANDS.forEach((b,i)=>{const g=st.band[i]+st.ride,h=Math.min(50,Math.abs(g)/24*50);
+    const bar=b.el.querySelector('.bar');bar.style.height=h+'%';bar.style.top=g>=0?(50-h)+'%':'50%';
+    b.el.querySelector('.val').textContent=(g>0?'+':'')+g.toFixed(1);});
+  // scrolling before/after waveform
+  const H=wave.height/2, a=x=>Math.min(1,lin(x)*3)*H*.45;
+  wg.fillStyle='#0d0e11';wg.fillRect(wx,0,3,wave.height);
+  if(playing){wg.fillStyle='#8a8f99';const ai=a(inL);wg.fillRect(wx,H/2-ai,2,ai*2);
+    wg.fillStyle='#ff4d6d';const ao=a(bypass?inL:outL);wg.fillRect(wx,H+H/2-ao,2,ao*2);}
+  wx=(wx+2)%wave.width;wg.fillStyle='#ffffff30';wg.fillRect(wx,0,2,wave.height);
+}
+function meter(id,l){const m=document.getElementById(id),p=Math.max(0,Math.min(100,(l+60)/60*100));
+  m.querySelector('.fill').style.height=p+'%';m.querySelector('.tgt').style.bottom=((P.target.v+60)/60*100)+'%';}
+
+document.getElementById('file').onchange=async e=>{
+  if(!ctx)build();const f=e.target.files[0];if(!f)return;
+  buf=await ctx.decodeAudioData(await f.arrayBuffer());stop();start();};
+function start(){if(!buf)return;ctx.resume();src=ctx.createBufferSource();src.buffer=buf;src.loop=true;src.connect(N.inBus);src.start();playing=true;document.getElementById('play').textContent='Stop';}
+function stop(){if(src){src.stop();src.disconnect();src=null}playing=false;document.getElementById('play').textContent='Play';}
+document.getElementById('play').onclick=()=>{if(!buf)return alert('Load a vocal file first');playing?stop():start()};
+document.getElementById('bypass').onclick=e=>{bypass=!bypass;e.target.classList.toggle('on',bypass)};
+</script>
+</body>
+</html>
