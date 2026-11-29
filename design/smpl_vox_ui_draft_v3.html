@@ -17,7 +17,8 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
 .plug{position:relative;width:960px;background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px 16px 14px;user-select:none}
 .head{display:flex;align-items:center;gap:8px;height:30px;margin-bottom:12px}
-.head .t{flex:1;text-align:center;font-weight:700;font-size:20px;letter-spacing:.16em}.head .t b{color:var(--acc)}
+.head{position:relative}
+.head .t{position:absolute;left:0;right:0;pointer-events:none;text-align:center;font-weight:700;font-size:20px;letter-spacing:.16em}.head .t b{color:var(--acc)}
 .icon{width:26px;height:26px;border-radius:50%;background:var(--ctl);border:1px solid var(--edge);display:grid;place-items:center;color:var(--dim);font:600 9px system-ui;flex:none;cursor:pointer}
 .icon svg{width:14px;height:14px}
 .icon.on{color:var(--ink);border-color:var(--dim)}.icon.acc{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
@@ -31,7 +32,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .meter .thumb::after{content:"";position:absolute;right:0;top:-5px;border:5px solid transparent;border-right-color:var(--ink)}
 .meter span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:8.5px;color:var(--dim);padding:2px 0 3px;background:var(--well);line-height:1.2}
 .meter span b{display:block;color:var(--ink);font-size:9px}
-#spec{display:block;width:100%;height:160px}
+#spec{display:block;width:100%;height:158px}
 .legend{display:flex;gap:14px;justify-content:center;margin:8px 0 2px;font-size:10px;color:var(--dim);letter-spacing:.08em}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 /* chain */
@@ -72,12 +73,13 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .sw.tone[data-v="0"] span{background:#8a5a34}.sw.tone[data-v="1"] span{background:#ff8fb3;color:#3a0d1c}.sw.tone[data-v="2"] span{background:#f4f4f6;color:#1b1d22}.sw.tone[data-v="3"] span{background:#9887ef}
 .sw:not(.tone) span{background:var(--acc)}
 .sw span{height:100%;display:grid;place-items:center}
-.tog{height:18px;border-radius:6px;display:grid;place-items:center;font:600 9px system-ui;letter-spacing:.06em;background:var(--acc);color:var(--on-acc);padding:0 7px;cursor:pointer;border:1px solid var(--acc)}
+.tog{height:19px;border-radius:6px;display:grid;place-items:center;font:600 9px system-ui;letter-spacing:.06em;background:var(--acc);color:var(--on-acc);padding:0 7px;cursor:pointer;border:1px solid var(--acc)}
 .tog.off{background:var(--seg);color:var(--dim);border-color:var(--edge)}
 .val{font-size:11.5px;font-weight:600;white-space:nowrap}
 .hsl{position:relative;height:18px;width:80px;cursor:ew-resize;touch-action:none}.hsl .tr{position:absolute;left:0;right:0;top:7px;height:5px;border-radius:3px;background:var(--edge)}
 .hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--acc)}
 .hsl .cp{position:absolute;top:0;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.mod .ctrl>.hticks{position:absolute;top:calc(50% + 11px);left:calc(50% - 40px)}
 .hticks{position:relative;width:80px;height:12px;font-size:7.5px;color:var(--dim)}.hticks i{position:absolute;top:0;width:1px;height:3px;background:var(--dim)}.hticks b{position:absolute;top:3px;font-weight:400;transform:translateX(-50%)}
 .vsl{position:relative;width:24px;height:56px;cursor:ns-resize;touch-action:none}.vsl .tr{position:absolute;left:10px;width:5px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
 .vsl .fi{position:absolute;left:10px;width:5px;bottom:0;border-radius:3px;background:var(--acc)}
@@ -116,7 +118,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
   <div class="head">
     <div class="icon" id="viewBtn" title="View settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.4-1.1-.3-.3-.4-.6-.4-1.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.2-4-7.6-9-7.6z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.5" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg></div>
     <div class="t">SMPL <b>VOX</b></div>
-    <div class="icon" id="cogBtn" title="Advanced settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></div>
+    <div class="icon" id="cogBtn" style="margin-left:auto" title="Advanced settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></div>
     <div class="icon" id="dBtn" title="Delta: hear only what SMPL VOX changes" style="font-size:13px">Δ</div>
     <div class="icon" id="abBtn" title="Gain-matched A/B">A/B</div>
     <div class="icon" id="pwrBtn" title="Bypass"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 7.2a8 8 0 1 0 11.4 0"/></svg></div>
@@ -266,7 +268,9 @@ document.querySelectorAll('.mod').forEach(m=>{const kids=[...m.children],gi=kids
 
 // ---------- chain: 8 equal slots, drag to reorder ----------
 let order=['lowcut','gate','level','shape','deess','comp','eq','sat'];
-const SW=116,X0=0;
+let SW=116;const X0=0;
+function fitSlots(){SW=$('chain').clientWidth/8;document.querySelectorAll('.mod').forEach(m=>m.style.width=SW+'px')}
+fitSlots();
 function layoutChain(dragId,dragX){
   order.forEach((id,i)=>{const el=$('m-'+id);el.style.left=(id===dragId?dragX-SW/2:X0+i*SW)+'px'});
   const ch=$('chain');ch.querySelectorAll('.sep').forEach(e=>e.remove());
