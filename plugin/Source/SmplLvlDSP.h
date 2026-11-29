@@ -169,6 +169,7 @@ public:
         dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
+        for (auto& f : anaHp) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
         std::fill (std::begin (E), std::end (E), 1e-9);
         std::fill (std::begin (gs), std::end (gs), 0.0);
@@ -377,6 +378,7 @@ private:
         double a = 0;
         for (int c = 0; c < numCh; ++c) a += x[c];
         a /= numCh;
+        a = anaHp[1].run (anaHp[0].run (a));   // the shaper ignores sub-bass (<60 Hz): vocals carry no tone there
         shMs = detAlpha * shMs + (1 - detAlpha) * a * a;
         shL = 10 * std::log10 (shMs + 1e-12);
         if (shapeListening())   // only learn from real signal: never from silence or the noise floor
@@ -404,6 +406,7 @@ private:
     int nb = 0;
     double fb[kMaxBands] {};
     Biquad ana[kMaxBands][2];
+    Biquad anaHp[2];   // 70 Hz, 24 dB/oct high-pass on the shaper's analysis (vocal and reference noises alike)
     Biquad eq[kMaxCh][kMaxBands];
     double E[kMaxBands] {}, EL[kMaxBands] {}, gs[kMaxBands] {}, gApplied[kMaxBands] {};
     bool haveLong = false;
@@ -524,6 +527,7 @@ private:
         nb = 0;
         for (double f : kBands) if (f < sr * .42) fb[nb++] = f;
         tele.numBands = nb;
+        anaHp[0].highPass (sr, 70, .707); anaHp[1] = anaHp[0];
         for (int b = 0; b < nb; ++b)
         {
             tele.bandHz[(size_t) b] = (float) fb[b];
@@ -534,6 +538,7 @@ private:
         // self-fed reference noises measured through the same band filters
         for (int t = 0; t < 3; ++t)
         {
+            Biquad hp[2]; hp[0].highPass (sr, 70, .707); hp[1] = hp[0];
             Biquad bank[kMaxBands][2];
             for (int b = 0; b < nb; ++b) { bank[b][0] = ana[b][0]; bank[b][1] = ana[b][1]; bank[b][0].reset(); bank[b][1].reset(); }
             double e[kMaxBands] {};
@@ -545,9 +550,10 @@ private:
                 if (t == 0) { br = .998 * br + r.next() * .05; x = br; }   // brown
                 else if (t == 1) x = pg.next();                               // pink
                 else x = r.next();                                            // white
+                const double xh = hp[1].run (hp[0].run (x));                  // no target below ~60 Hz
                 for (int b = 0; b < nb; ++b)
                 {
-                    const double y = bank[b][1].run (bank[b][0].run (x));
+                    const double y = bank[b][1].run (bank[b][0].run (xh));
                     if (i > skip) e[b] += y * y;
                 }
             }
