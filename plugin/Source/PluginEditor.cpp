@@ -976,8 +976,8 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                                    [] (float v) { return v < 0.002f ? String ("OFF") : String (roundToInt (v * 40)); });
     comp->ledOn = [this] { return proc.engine.tele.compGr.load() > 1.0f; };
     compAuto = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::compAuto), "AUTO", "MANUAL");
-    toneSel = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::tone), StringArray { "BR", "PI", "WH", "FL" });
-    toneSel->onBg = { Colour (0xff8a5a34), Colour (0xffff8fb3), Colour (0xfff4f4f6), Colour (0xff6b7080) };
+    toneSel = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::tone), StringArray { "BR", "PI", "WH", "VO" });
+    toneSel->onBg = { Colour (0xff8a5a34), Colour (0xffff8fb3), Colour (0xfff4f4f6), Colour (0xff9887ef) };
     toneSel->onFg = { Colours::white, Colour (0xff3a0d1c), Colour (0xff1b1d22), Colours::white };
 
     // chain slots: each module lives in a slot that can be dragged by its grip

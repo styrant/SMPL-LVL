@@ -99,7 +99,7 @@ struct Params
     float lowCutHz = 0;         // 0 = off
     std::array<int, 5> order { 0, 1, 2, 3, 4 };   // module ids in signal order (see Module)
     float shape = 0;            // 0..1
-    int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 flat
+    int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
     float targetDb = -18;
     float shapeSpeedS = 0.4f;
     float shapeRangeDb = 6;
@@ -381,7 +381,17 @@ private:
     double learnT = 0;
     static constexpr double kShapeFloorDb = -55.0;   // shaper ignores signal below this detector level
     bool shapeListening() const { return ! gateClosed && shL > kShapeFloorDb; }
-    double ref[3][kMaxBands] {};
+    double ref[4][kMaxBands] {};
+
+    // VOCAL target: change applied to pink noise per shaper band, median across smart-EQ vocal targets
+    // (analysis/analyze_vocal_targets.py, vocal_target_summary.py: per-plugin median, then median across plugins).
+    static double vocalTargetDb (double hz)
+    {
+        static constexpr double f[] = { 125, 250, 500, 1000, 2000, 4000, 8000, 12000 };
+        static constexpr double d[] = { -4.8, -0.9, 3.1, 2.7, 1.5, -0.4, -2.9, -4.8 };
+        for (int i = 0; i < 8; ++i) if (std::abs (hz - f[i]) < 1) return d[i];
+        return 0;
+    }
 
     // ---------------- one-knob compressor ----------------
     // Fitted to reference renders (analysis/fit_comp*.py): drive D into a very wide soft knee that ends in
@@ -513,6 +523,10 @@ private:
             }
             shares (e, nb, ref[t]);
         }
+        // vocal = pink reference + the measured vocal-target curve, renormalised to shares
+        double t = 0;
+        for (int b = 0; b < nb; ++b) { ref[3][b] = ref[1][b] + vocalTargetDb (fb[b]); t += std::pow (10.0, ref[3][b] / 10); }
+        for (int b = 0; b < nb; ++b) ref[3][b] -= 10 * std::log10 (t);
     }
 
     void updateShaper (const Params& p, int n)
@@ -533,10 +547,7 @@ private:
         double cur[kMaxBands];
         shares (p.shapeDynamic || ! haveLong ? E : EL, nb, cur);
 
-        double refFlat[kMaxBands];
-        const double* rf;
-        if (p.tone == 3) { if (haveLong) shares (EL, nb, refFlat); else std::copy (cur, cur + nb, refFlat); rf = refFlat; }
-        else rf = ref[std::clamp (p.tone, 0, 2)];
+        const double* rf = ref[std::clamp (p.tone, 0, 3)];
 
         double tg[kMaxBands];
         for (int b = 0; b < nb; ++b)

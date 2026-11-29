@@ -20,7 +20,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     p.push_back (std::make_unique<P> (ParameterID { ids::lowCut, 1 }, "Low Cut", NormalisableRange<float> (0, 1), 0.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { const auto hz = lowCutHzFromNorm (v); return hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz"; })));
     p.push_back (std::make_unique<P> (ParameterID { ids::shape, 1 }, "Shape", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::tone, 1 }, "Shape Target", StringArray { "Brown", "Pink", "White", "Flat" }, 1));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::tone, 1 }, "Shape Target", StringArray { "Brown", "Pink", "White", "Vocal" }, 1));
     p.push_back (std::make_unique<P> (ParameterID { ids::target, 1 }, "Target", NormalisableRange<float> (-30, -6, 0.5f), -18.0f, A().withStringFromValueFunction (db)));
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeSpeed, 1 }, "Shape Speed", NormalisableRange<float> (100, 2000, 10), 400.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " ms"; })));
