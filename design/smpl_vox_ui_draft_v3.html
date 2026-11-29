@@ -58,7 +58,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .tog.off{background:var(--seg);color:var(--dim);border-color:var(--edge)}
 .val{font-size:11.5px;font-weight:600;white-space:nowrap}
 .hsl{position:relative;height:18px;width:80px;cursor:ew-resize;touch-action:none}.hsl .tr{position:absolute;left:0;right:0;top:7px;height:5px;border-radius:3px;background:var(--edge)}
-.hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--c-lowcut)}
+.hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--acc)}
 .hsl .cp{position:absolute;top:0;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
 .hticks{position:relative;width:80px;height:12px;font-size:7.5px;color:var(--dim)}.hticks i{position:absolute;top:0;width:1px;height:3px;background:var(--dim)}.hticks b{position:absolute;top:3px;font-weight:400;transform:translateX(-50%)}
 .vsl{position:relative;width:24px;height:64px;cursor:ns-resize;touch-action:none}.vsl .tr{position:absolute;left:10px;width:5px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
@@ -72,7 +72,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
 .eqk{display:flex;gap:6px}
 .bsl{position:relative;width:20px;height:60px;cursor:ns-resize;touch-action:none}.bsl .tr{position:absolute;left:8px;width:4px;top:0;bottom:0;border-radius:2px;background:var(--edge)}
 .bsl .z{position:absolute;left:3px;right:3px;top:50%;height:1px;background:var(--dim)}
-.bsl .fi{position:absolute;left:8px;width:4px;border-radius:2px;background:var(--c-eq)}
+.bsl .fi{position:absolute;left:8px;width:4px;border-radius:2px;background:var(--acc)}
 .bsl .cp{position:absolute;left:0;width:20px;height:10px;margin-bottom:-5px;border-radius:3px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}.eqk .kc{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:8px;color:var(--dim)}
 /* popups */
 .pop{display:none;position:absolute;left:16px;top:50px;z-index:20;background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:12px;width:220px;box-shadow:0 8px 24px rgba(0,0,0,.3);gap:10px}
@@ -107,13 +107,12 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
     <div class="well" style="flex:1;overflow:hidden"><canvas id="spec" width="1360" height="320"></canvas></div>
     <div class="well meter" id="mOut" style="height:160px"><div class="fill"></div><div class="tl" style="bottom:72%"></div><div class="thumb"></div><span>OUT<b>0.0</b></span></div>
   </div>
-  <div class="legend"><span><i style="background:var(--infill);height:8px"></i>input</span><span><i style="background:var(--ink)"></i>output</span>
-    <span><i style="background:var(--c-lowcut)"></i>LOW CUT</span><span><i style="background:var(--c-shape)"></i>SHAPE</span><span><i style="background:var(--c-deess)"></i>DE-ESS</span><span><i style="background:var(--c-eq)"></i>EQ</span></div>
+  <div class="legend"><span><i style="background:var(--infill);height:8px"></i>input</span><span><i style="background:var(--ink)"></i>output</span><span><i style="background:var(--acc)"></i>tonal change (all modules)</span></div>
 
   <div class="chain" id="chain">
     <div class="mod" id="m-lowcut" data-m="lowcut"><div class="grip">⠿</div><div class="val" id="lcVal" style="margin-top:12px">80 Hz</div>
       <div class="hsl" id="lc"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="hticks" id="lcTicks"></div>
-      <div class="lbl"><span class="chip" style="background:var(--c-lowcut)"></span>LOW CUT</div></div>
+      <div class="lbl">LOW CUT</div></div>
     <div class="mod" id="m-gate" data-m="gate"><div class="grip">⠿</div><div class="val" id="gVal">OFF</div>
       <div class="mm"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mbar"><i id="gLev" style="bottom:0"></i></div></div>
       <div class="lbl"><span class="led" id="gLed"></span>GATE</div></div>
@@ -121,18 +120,18 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="mm" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div></div>
       <div class="lbl">LEVEL</div><div class="val" id="lvVal" style="font-size:10px;color:var(--dim)">+0.0 dB</div></div>
     <div class="mod" id="m-shape" data-m="shape"><div class="grip">⠿</div><div class="knob" id="kShape" style="width:54px;height:54px;margin-top:6px"></div>
-      <div class="lbl"><span class="chip" style="background:var(--c-shape)"></span>SHAPE</div>
+      <div class="lbl">SHAPE</div>
       <div class="seg tone" id="toneSel" style="width:86px"><div data-v="0">BR</div><div data-v="1">PI</div><div data-v="2">WH</div><div data-v="3" class="on">VO</div></div></div>
     <div class="mod" id="m-deess" data-m="deess"><div class="grip">⠿</div>
-      <div class="mm" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--c-deess)"></i></div></div>
-      <div class="lbl"><span class="chip" style="background:var(--c-deess)"></span>DE-ESS</div><div class="tog" id="deMode">SMART</div></div>
+      <div class="mm" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="lbl">DE-ESS</div><div class="tog" id="deMode">SMART</div></div>
     <div class="mod" id="m-comp" data-m="comp"><div class="grip">⠿</div>
       <div class="mm" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div></div>
       <div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog" id="cAuto">AUTO</div></div>
     <div class="mod" id="m-eq" data-m="eq"><div class="grip">⠿</div>
       <div class="eqk" style="margin-top:2px"><div class="kc"><div class="bsl" id="sLo"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>LOW</div><div class="kc"><div class="bsl" id="sMid"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>MID</div><div class="kc"><div class="bsl" id="sHi"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>HIGH</div></div>
       <div class="val" id="eqVal" style="font-size:9.5px;color:var(--dim);height:12px"></div>
-      <div class="lbl"><span class="chip" style="background:var(--c-eq)"></span>EQ</div></div>
+      <div class="lbl">EQ</div></div>
     <div class="mod" id="m-sat" data-m="sat"><div class="grip">⠿</div>
       <div class="mm" style="margin-top:6px"><div class="knob" id="kSat" style="width:54px;height:54px"></div><canvas class="sat" id="satV" width="60" height="60"></canvas></div>
       <div class="lbl">SAT</div><div class="seg" id="satMode" style="width:88px"><div data-v="0" class="on">EVEN</div><div data-v="1">ODD</div><div data-v="2">CRUSH</div></div></div>
@@ -294,8 +293,10 @@ function draw(){requestAnimationFrame(draw);
   // module curves
   g.strokeStyle=css('--mark');g.globalAlpha=.3;g.setLineDash([6,8]);g.beginPath();g.moveTo(0,Yc(0));g.lineTo(W,Yc(0));g.stroke();g.setLineDash([]);g.globalAlpha=1;
   const isTone=k=>k in curve;
-  for(const k in curve){const fn=curve[k];g.beginPath();for(let x=0;x<=W;x+=2){const y=Yc(Math.max(-15,Math.min(15,fn(F(x)))));x?g.lineTo(x,y):g.moveTo(x,y)}
-    g.strokeStyle=css('--c-'+k);g.globalAlpha=f&&isTone(f)?(f===k?1:.15):.85;g.lineWidth=f===k?4:2.4;g.stroke();g.globalAlpha=1}
+  // one shared line: the sum of every tonal change in the chain (low cut + shape + de-ess + EQ), updating live
+  g.beginPath();for(let x=0;x<=W;x+=2){const y=Yc(Math.max(-15,Math.min(15,S.byp?0:tot(F(x)))));x?g.lineTo(x,y):g.moveTo(x,y)}
+  g.strokeStyle=css('--acc');g.lineWidth=3.2;g.stroke();
+  g.lineTo(W,Yc(0));g.lineTo(0,Yc(0));g.closePath();g.fillStyle=css('--acc');g.globalAlpha=.08;g.fill();g.globalAlpha=1;
   g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(f?`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`:'20 Hz - 20 kHz',14,28);
   // meters in modules
   const thr=S.gate<.01?null:-80+60*S.gate,closed=thr!==null&&envLevel<thr;
