@@ -326,7 +326,7 @@ function draw(){requestAnimationFrame(draw);
   g.textAlign='right';g.font='18px system-ui';
   // +/- gain scale for the tonal-change line (what the modules boost or cut)
   for(const d of [12,6,0,-6,-12]){const y=Yc(d);g.strokeStyle=css('--grid');g.lineWidth=d===0?2:1;g.beginPath();g.moveTo(44,y);g.lineTo(W,y);g.stroke();g.fillStyle=css('--dim');g.fillText((d>0?'+':'')+d,38,y+6)}
-  g.lineWidth=1;g.fillText('dB',38,Yc(15)+8);
+  g.lineWidth=1;
   g.textAlign='left';
   const tot=fr=>{let a=0;for(const k in curve)a+=curve[k](fr);return a};
   const inDb=new Float64Array(W+1);for(let x=0;x<=W;x+=2)inDb[x]=smoothAt(F(x));
@@ -342,7 +342,7 @@ function draw(){requestAnimationFrame(draw);
   g.beginPath();for(let x=0;x<=W;x+=2){const y=Yc(Math.max(-15,Math.min(15,S.byp?0:tot(F(x)))));x?g.lineTo(x,y):g.moveTo(x,y)}
   g.strokeStyle=css('--acc');g.lineWidth=3.2;g.stroke();
   g.lineTo(W,Yc(0));g.lineTo(0,Yc(0));g.closePath();g.fillStyle=css('--acc');g.globalAlpha=.08;g.fill();g.globalAlpha=1;
-  g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(f?`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`:'20 Hz - 20 kHz',54,28);
+  g.fillStyle=css('--dim');g.font='20px system-ui';if(f)g.fillText(`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`,54,28);
   if(S.delta){g.fillStyle=css('--acc');g.font='600 20px system-ui';g.textAlign='right';g.fillText('Δ '+(S.delta==='all'?'ALL MODULES':S.delta.toUpperCase()),W-14,28);g.textAlign='left'}
   // meters in modules
   const thr=S.gate<.01?null:-80+60*S.gate,closed=thr!==null&&envLevel<thr;
