@@ -16,35 +16,41 @@ def add(name, sig, db, dur, fade=0.005):
     if k and db is not None: w=np.linspace(0,1,k); y[:k]*=w; y[-k:]*=w[::-1]
     out.append(y); segs.append((round(t,3), round(t+dur,3), name, '' if db is None else db)); t += dur
 pink = lambda n: shaped(n,-3)
-# 0. sync: silence, single impulse at 1.000 s, silence
-add('silence', None, None, 1.0)
-imp = lambda n: np.r_[1.0, np.zeros(n-1)]
-out.append(imp(int(.5*SR))*0.5); segs.append((1.0,1.5,'sync impulse -6 dBFS peak','')); t=1.5
-add('silence', None, None, 1.5)
-# A. static curve: pink staircase up, 3 s per step (fades 0 so steps are true steps)
-for db in range(-60, -14, 3): add('A stair up pink', pink, db, 3.0, fade=0)
-# B. staircase down, 6 dB steps (hysteresis / release)
-for db in range(-15, -61, -5): add('B stair down pink', pink, db, 3.0, fade=0)
-add('silence', None, None, 3.0)
-# C. attack/release: steps around two base levels
-for base in (-36, -27):
-    add('C base', pink, base, 6, fade=0)
-    add('C jump +12', pink, base+12, 5, fade=0); add('C base', pink, base, 6, fade=0)
-    add('C jump -12', pink, base-12, 5, fade=0); add('C base', pink, base, 6, fade=0)
-    add('C burst +12 0.25s', pink, base+12, .25, fade=0); add('C base', pink, base, 4, fade=0)
-    add('C burst +12 1s', pink, base+12, 1, fade=0); add('C base', pink, base, 4, fade=0)
-    add('C dropout -12 0.5s', pink, base-12, .5, fade=0); add('C base', pink, base, 4, fade=0)
-add('silence', None, None, 3.0)
-# D. spectral weighting: same RMS (-24), different spectra, pink between each
-specs = [('white (bright)', lambda n: shaped(n,0)), ('brown (dark)', lambda n: shaped(n,-6)),
-        ('sine 100 Hz', lambda n: tone(n,100)),
-         ('sine 1 kHz', lambda n: tone(n,1000)), ('sine 5 kHz', lambda n: tone(n,5000)),
-         ('noise -9dB/oct (dark)', lambda n: shaped(n,-9))]
-for name, f in specs:
-    add('D ref pink', pink, -24, 4); add('D '+name, f, -24, 5)
-add('D ref pink', pink, -24, 4)
-# E. gate: silence, very low noise, silence
-add('silence', None, None, 3); add('E low pink', pink, -70, 4); add('silence', None, None, 3)
+PART = int(sys.argv[2]) if len(sys.argv)>2 else 0   # 0 = all, 1/2/3 = upload-sized parts
+def sync():
+    add('silence', None, None, 1.0)
+    out.append(np.r_[0.5, np.zeros(int(.5*SR)-1)]); segs.append((round(t,3),round(t+.5,3),'sync impulse -6 dBFS peak',''))
+    globals()['t'] += .5; add('silence', None, None, 1.5)
+sync()
+if PART in (0,1):
+ # A. static curve: pink staircase up, 3 s per step (fades 0 so steps are true steps)
+ for db in range(-60, -14, 3): add('A stair up pink', pink, db, 3.0, fade=0)
+ # B. staircase down, 6 dB steps (hysteresis / release)
+ for db in range(-15, -61, -5): add('B stair down pink', pink, db, 3.0, fade=0)
+ add('silence', None, None, 3.0)
+if PART in (0,2):
+ if PART==2: sync()
+ # C. attack/release: steps around two base levels
+ for base in (-36, -27):
+     add('C base', pink, base, 6, fade=0)
+     add('C jump +12', pink, base+12, 5, fade=0); add('C base', pink, base, 6, fade=0)
+     add('C jump -12', pink, base-12, 5, fade=0); add('C base', pink, base, 6, fade=0)
+     add('C burst +12 0.25s', pink, base+12, .25, fade=0); add('C base', pink, base, 4, fade=0)
+     add('C burst +12 1s', pink, base+12, 1, fade=0); add('C base', pink, base, 4, fade=0)
+     add('C dropout -12 0.5s', pink, base-12, .5, fade=0); add('C base', pink, base, 4, fade=0)
+ add('silence', None, None, 3.0)
+if PART in (0,3):
+ if PART==3: sync()
+ # D. spectral weighting: same RMS (-24), different spectra, pink between each
+ specs = [('white (bright)', lambda n: shaped(n,0)), ('brown (dark)', lambda n: shaped(n,-6)),
+         ('sine 100 Hz', lambda n: tone(n,100)),
+          ('sine 1 kHz', lambda n: tone(n,1000)), ('sine 5 kHz', lambda n: tone(n,5000)),
+          ('noise -9dB/oct (dark)', lambda n: shaped(n,-9))]
+ for name, f in specs:
+     add('D ref pink', pink, -24, 4); add('D '+name, f, -24, 5)
+ add('D ref pink', pink, -24, 4)
+ # E. gate: silence, very low noise, silence
+ add('silence', None, None, 3); add('E low pink', pink, -70, 4); add('silence', None, None, 3)
 y = np.concatenate(out)
 assert np.max(np.abs(y)) < 1.0, np.max(np.abs(y))
 dst = sys.argv[1] if len(sys.argv)>1 else 'smpl_lvl_test.wav'

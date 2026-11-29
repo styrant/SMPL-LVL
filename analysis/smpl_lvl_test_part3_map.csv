@@ -1,0 +1,23 @@
+start_s,end_s,segment,rms_dbfs
+0.0,1.0,silence,
+1.0,1.5,sync impulse -6 dBFS peak,
+1.5,3.0,silence,
+3.0,4.0,silence,
+4.0,4.5,sync impulse -6 dBFS peak,
+4.5,6.0,silence,
+6.0,10.0,D ref pink,-24
+10.0,15.0,D white (bright),-24
+15.0,19.0,D ref pink,-24
+19.0,24.0,D brown (dark),-24
+24.0,28.0,D ref pink,-24
+28.0,33.0,D sine 100 Hz,-24
+33.0,37.0,D ref pink,-24
+37.0,42.0,D sine 1 kHz,-24
+42.0,46.0,D ref pink,-24
+46.0,51.0,D sine 5 kHz,-24
+51.0,55.0,D ref pink,-24
+55.0,60.0,D noise -9dB/oct (dark),-24
+60.0,64.0,D ref pink,-24
+64.0,67.0,silence,
+67.0,71.0,E low pink,-70
+71.0,74.0,silence,

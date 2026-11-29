@@ -1,0 +1,30 @@
+start_s,end_s,segment,rms_dbfs
+0.0,1.0,silence,
+1.0,1.5,sync impulse -6 dBFS peak,
+1.5,3.0,silence,
+3.0,4.0,silence,
+4.0,4.5,sync impulse -6 dBFS peak,
+4.5,6.0,silence,
+6.0,12.0,C base,-36
+12.0,17.0,C jump +12,-24
+17.0,23.0,C base,-36
+23.0,28.0,C jump -12,-48
+28.0,34.0,C base,-36
+34.0,34.25,C burst +12 0.25s,-24
+34.25,38.25,C base,-36
+38.25,39.25,C burst +12 1s,-24
+39.25,43.25,C base,-36
+43.25,43.75,C dropout -12 0.5s,-48
+43.75,47.75,C base,-36
+47.75,53.75,C base,-27
+53.75,58.75,C jump +12,-15
+58.75,64.75,C base,-27
+64.75,69.75,C jump -12,-39
+69.75,75.75,C base,-27
+75.75,76.0,C burst +12 0.25s,-15
+76.0,80.0,C base,-27
+80.0,81.0,C burst +12 1s,-15
+81.0,85.0,C base,-27
+85.0,85.5,C dropout -12 0.5s,-39
+85.5,89.5,C base,-27
+89.5,92.5,silence,

@@ -1,0 +1,31 @@
+start_s,end_s,segment,rms_dbfs
+0.0,1.0,silence,
+1.0,1.5,sync impulse -6 dBFS peak,
+1.5,3.0,silence,
+3.0,6.0,A stair up pink,-60
+6.0,9.0,A stair up pink,-57
+9.0,12.0,A stair up pink,-54
+12.0,15.0,A stair up pink,-51
+15.0,18.0,A stair up pink,-48
+18.0,21.0,A stair up pink,-45
+21.0,24.0,A stair up pink,-42
+24.0,27.0,A stair up pink,-39
+27.0,30.0,A stair up pink,-36
+30.0,33.0,A stair up pink,-33
+33.0,36.0,A stair up pink,-30
+36.0,39.0,A stair up pink,-27
+39.0,42.0,A stair up pink,-24
+42.0,45.0,A stair up pink,-21
+45.0,48.0,A stair up pink,-18
+48.0,51.0,A stair up pink,-15
+51.0,54.0,B stair down pink,-15
+54.0,57.0,B stair down pink,-20
+57.0,60.0,B stair down pink,-25
+60.0,63.0,B stair down pink,-30
+63.0,66.0,B stair down pink,-35
+66.0,69.0,B stair down pink,-40
+69.0,72.0,B stair down pink,-45
+72.0,75.0,B stair down pink,-50
+75.0,78.0,B stair down pink,-55
+78.0,81.0,B stair down pink,-60
+81.0,84.0,silence,
