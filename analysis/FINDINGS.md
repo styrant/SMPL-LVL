@@ -72,5 +72,9 @@ These supersede the vocal-based estimates above (`analyze_test.py`, `make_test_s
 - **Detector:** RMS of about 50 ms over a K-weighting-style filter, calibrated so pink noise at −18 dBFS RMS reads 0 dB.
 - **Gain computer:** `g = clamp(0.66 * (−18 − L), −∞, +14)` dB.
 - **Ballistics:** instant attack (gain down); release about 4 dB/s (gain up).
-- **Gate:** at L < −43 dB RMS, target `−24 + 12*Amount` dB (fits the 50 % and 100 % points; unverified). Opens instantly, closes at 30 dB/s.
+- **Gate:** at L < −43 dB RMS, target `−24 + 12*Amount` dB (confirmed at 25 %, 50 % and 100 %: −21, −18, −12). Opens instantly, closes at 30 dB/s.
 - **Output** = input × dB-to-linear(Amount × g), with the gate value overriding g while the gate is closed.
+
+## 25 % render (confirmation)
+- **Above the gate, the gain is exactly a quarter of 100 %:** +3.55 dB at −42 (vs +14.2), and −0.51 at −15 (vs −2.0).
+- **The gated gain is −21.0 dB,** which matches `−24 + 12*Amount`. Amount = 0 is still a hard bypass, not −24 dB.
