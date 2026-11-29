@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMPL VOX Layout D</title>
+<style>
+:root{--hue:350;--acc:hsl(var(--hue) 100% 65%);--bg:#121316;--panel:#1b1d22;--edge:#2a2d34;--ink:#e8e9ec;--dim:#8a8f99;--ok:#4dd6a0;--warn:#ffc04d;--well:#0d0e11;--ctl:#262931;--seg:#1f2127;--knobA:#30333b;--knobB:#1a1c21;--mark:rgba(255,255,255,.6);
+  --c-lowcut:#4fb3ff;--c-shape:#9887ef;--c-deess:#ffc04d;--c-eq:#4dd6a0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
+.plug{position:relative;width:780px;background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px 16px 16px}
+.head{display:flex;align-items:center;gap:8px;height:30px;margin-bottom:12px}
+.head .t{flex:1;text-align:center;font-weight:700;font-size:20px;letter-spacing:.16em}.head .t b{color:var(--acc)}
+.icon{width:26px;height:26px;border-radius:50%;background:var(--ctl);border:1px solid var(--edge);display:grid;place-items:center;color:var(--dim);font:600 9px system-ui;flex:none}
+.well{background:var(--well);border:1px solid var(--edge);border-radius:8px}
+.top{display:flex;gap:10px}
+.meter{position:relative;overflow:hidden;width:24px}
+.meter .fill{position:absolute;left:0;right:0;bottom:22px;background:linear-gradient(to top,var(--ok),var(--warn) 85%,var(--acc))}
+.meter span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:8.5px;color:var(--dim);padding:3px 0;background:var(--well)}
+#spec{display:block;width:100%;height:150px}
+.legend{display:flex;gap:14px;justify-content:center;margin:8px 0 2px;font-size:10px;color:var(--dim);letter-spacing:.08em}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.mods{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin-top:10px}
+.mod{display:flex;flex-direction:column;align-items:center;gap:6px;padding:6px 2px 8px;border-radius:9px;border:1px solid transparent;transition:background .15s,border-color .15s}
+.mod.hot{background:#ffffff08;border-color:var(--edge)}
+.grip{font-size:12px;color:var(--dim);letter-spacing:2px;line-height:12px}
+.arrowrow{display:grid;grid-template-columns:repeat(8,1fr);font-size:11px;color:var(--dim);opacity:.6;margin-top:-4px}
+.lbl{font-size:10px;color:var(--dim);letter-spacing:.14em;white-space:nowrap;display:flex;align-items:center;gap:5px}
+.chip{width:9px;height:9px;border-radius:2px}
+.led{width:7px;height:7px;border-radius:50%;background:#333}.led.on{background:var(--warn);box-shadow:0 0 5px var(--warn)}
+.knob{border-radius:50%;background:radial-gradient(circle at 50% 35%,var(--knobA),var(--knobB));border:1px solid var(--edge);position:relative;cursor:ns-resize;touch-action:none;flex:none}
+.knob svg{position:absolute;overflow:visible;pointer-events:none}
+.knob .v{position:absolute;inset:0;display:grid;place-items:center;font-weight:600;font-size:11.5px}
+.seg{display:flex;border:1px solid var(--edge);border-radius:6px;overflow:hidden;height:18px}
+.seg div{flex:1;display:grid;place-items:center;background:var(--seg);color:var(--dim);font:600 9px system-ui;cursor:pointer}
+.seg div.on{background:var(--acc);color:#fff}.seg div.vo{background:#9887ef;color:#fff}
+.tog{height:18px;border-radius:6px;display:grid;place-items:center;font:600 9px system-ui;letter-spacing:.06em;background:var(--acc);color:#fff;padding:0 7px;cursor:pointer}
+.tog.off{background:var(--seg);color:var(--dim);border:1px solid var(--edge)}
+.val{font-size:11.5px;font-weight:600}
+.hsl{position:relative;height:18px;width:80px;cursor:ew-resize;touch-action:none}.hsl .tr{position:absolute;left:0;right:0;top:7px;height:5px;border-radius:3px;background:var(--edge)}
+.hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--c-lowcut)}
+.hsl .cp{position:absolute;top:0;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.vsl{position:relative;width:24px;height:62px;cursor:ns-resize;touch-action:none}.vsl .tr{position:absolute;left:10px;width:5px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
+.vsl .fi{position:absolute;left:10px;width:5px;bottom:0;border-radius:3px;background:var(--acc)}
+.vsl .cp{position:absolute;left:0;width:24px;height:12px;margin-bottom:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.mm{display:flex;align-items:center;gap:6px}
+.mbar{width:6px;height:56px;border-radius:3px;background:var(--edge);position:relative;overflow:hidden}
+.mbar i{position:absolute;left:0;right:0;background:var(--acc)}
+.mbar.ctr::after{content:"";position:absolute;left:-2px;right:-2px;top:50%;height:1px;background:var(--ink)}
+canvas.sat{width:40px;height:40px;border-radius:5px;border:1px solid var(--edge)}
+.eqk{display:flex;gap:2px}
+.note{max-width:780px;margin:14px 0 0;color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<div class="plug" id="plug">
+  <div class="head"><div class="icon">◐</div><div class="t">SMPL <b>VOX</b></div><div class="icon">⚙</div><div class="icon">A/B</div><div class="icon">⏻</div></div>
+  <div class="top">
+    <div class="well meter" style="height:150px"><div class="fill" id="inF"></div><span>IN</span></div>
+    <div class="well" style="flex:1;overflow:hidden"><canvas id="spec" width="1300" height="300"></canvas></div>
+    <div class="well meter" style="height:150px"><div class="fill" id="outF"></div><span>OUT</span></div>
+  </div>
+  <div class="legend"><span><i style="background:#ffffff44;height:8px"></i>input</span><span><i style="background:var(--ink)"></i>output</span>
+    <span><i style="background:var(--c-lowcut)"></i>LOW CUT</span><span><i style="background:var(--c-shape)"></i>SHAPE</span><span><i style="background:var(--c-deess)"></i>DE-ESS</span><span><i style="background:var(--c-eq)"></i>EQ</span></div>
+
+  <div class="mods" id="mods">
+    <div class="mod" data-m="lowcut"><div class="grip">⠿</div><div class="val" id="lcVal">80 Hz</div><div class="hsl" id="lc"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="lbl"><span class="chip" style="background:var(--c-lowcut)"></span>LOW CUT</div></div>
+    <div class="mod" data-m="gate"><div class="grip">⠿</div><div class="val" id="gVal">-45 dB</div><div class="mm"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mbar"><i id="gLev"></i></div></div><div class="lbl"><span class="led" id="gLed"></span>GATE</div></div>
+    <div class="mod" data-m="level"><div class="grip">⠿</div><div class="mm"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar"></i></div></div><div class="lbl">LEVEL</div><div class="val" id="lvVal" style="font-size:10px;color:var(--dim)">+0.0 dB</div></div>
+    <div class="mod" data-m="shape"><div class="grip">⠿</div><div class="knob" id="kShape" style="width:54px;height:54px"></div><div class="lbl"><span class="chip" style="background:var(--c-shape)"></span>SHAPE</div><div class="seg" style="width:82px"><div>BR</div><div>PI</div><div>WH</div><div class="vo">VO</div></div></div>
+    <div class="mod" data-m="deess"><div class="grip">⠿</div><div class="mm"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0"></i></div></div><div class="lbl"><span class="chip" style="background:var(--c-deess)"></span>DE-ESS</div><div class="tog">SMART</div></div>
+    <div class="mod" data-m="comp"><div class="grip">⠿</div><div class="mm"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0"></i></div></div><div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog">AUTO</div></div>
+    <div class="mod" data-m="eq"><div class="grip">⠿</div><div class="eqk" style="margin-top:8px"><div class="knob" id="kLo" style="width:26px;height:26px"></div><div class="knob" id="kMid" style="width:26px;height:26px"></div><div class="knob" id="kHi" style="width:26px;height:26px"></div></div><div style="font-size:8px;color:var(--dim);letter-spacing:.06em">L  M  H</div><div class="lbl" style="margin-top:6px"><span class="chip" style="background:var(--c-eq)"></span>EQ</div></div>
+    <div class="mod" data-m="sat"><div class="grip">⠿</div><div class="mm"><div class="knob" id="kSat" style="width:54px;height:54px"></div><canvas class="sat" id="satV" width="80" height="80"></canvas></div><div class="lbl">SAT</div><div class="seg" style="width:88px"><div class="on">EVEN</div><div>ODD</div><div>CRUSH</div></div></div>
+  </div>
+  <div class="arrowrow"><span>IN ›</span><span>›</span><span>›</span><span>›</span><span>›</span><span>›</span><span>›</span><span style="text-align:right">› OUT</span></div>
+</div>
+<p class="note"><b>Layout D: shared spectrum, 780 × about 440.</b> One spectrum (20 Hz to 20 kHz) at the top shows the input (grey fill) and output (white line). The four tone modules draw their curves on it in their own colours, which match the chip next to each module's name. The modules below drop their mini views: GATE, LEVEL, DE-ESS and COMP get a thin meter beside their control, and SAT gets a tiny transfer-curve icon.<br>
+<b>Auto-zoom:</b> hover over or adjust LOW CUT and the spectrum zooms to 20 to 400 Hz; DE-ESS zooms to 2.5 to 20 kHz. That module's curve is highlighted and the others dim. Move away and it zooms back out. The other modules zoom to the range that matters for them.</p>
+
+<script>
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const S={lc:Math.log(80/20)/Math.log(20),gate:.58,level:.5,shape:.6,deess:.4,comp:.35,lo:.45,mid:.62,hi:.6,sat:.4};
+function knob(el,key,{fmt=v=>Math.round(v*100)+'%',bip=false}={}){const s=el.offsetWidth,c=s/2,r=c+3,sw=s<40?2.5:3.5;
+  el.innerHTML=`<svg width="${s}" height="${s}"><path class="bg" fill="none" stroke="#2a2d34" stroke-width="${sw}" stroke-linecap="round"/><path class="fg" fill="none" stroke="var(--acc)" stroke-width="${sw}" stroke-linecap="round"/></svg><div class="v" style="${s<40?'font-size:0':''}"></div>`;
+  const pol=a=>{const t=(a-90)*Math.PI/180;return[c+r*Math.cos(t),c+r*Math.sin(t)]};const arc=(a0,a1)=>{if(a1<a0)[a0,a1]=[a1,a0];const[x0,y0]=pol(a0),[x1,y1]=pol(a1);return`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`};
+  el.querySelector('.bg').setAttribute('d',arc(-135,135));const fg=el.querySelector('.fg'),v=el.querySelector('.v');
+  const upd=n=>{S[key]=Math.max(0,Math.min(1,n));const a0=bip?0:-135,a1=-135+270*S[key];fg.setAttribute('d',Math.abs(a1-a0)>.5?arc(a0,a1):'');v.textContent=fmt(S[key])};
+  let d=null;el.onpointerdown=e=>{d={y:e.clientY,v:S[key]};el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)upd(d.v+(d.y-e.clientY)/200)};el.onpointerup=()=>d=null;upd(S[key])}
+knob(kLevel,'level');knob(kShape,'shape',{fmt:v=>v<.01?'OFF':Math.round(v*100)+'%'});knob(kDeess,'deess');knob(kComp,'comp',{fmt:v=>Math.round(v*40)+''});knob(kSat,'sat');
+knob(kLo,'lo',{bip:true});knob(kMid,'mid',{bip:true});knob(kHi,'hi',{bip:true});
+function hsl(el,key,cb){const cp=el.querySelector('.cp'),fi=el.querySelector('.fi');const set=n=>{S[key]=Math.max(0,Math.min(1,n));cp.style.left=S[key]*100+'%';fi.style.width=S[key]*100+'%';cb&&cb()};
+  let d=null;el.onpointerdown=e=>{d={x:e.clientX,v:S[key]};el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)set(d.v+(e.clientX-d.x)/el.clientWidth)};el.onpointerup=()=>d=null;set(S[key])}
+function vsl(el,key,cb){const cp=el.querySelector('.cp'),fi=el.querySelector('.fi');const set=n=>{S[key]=Math.max(0,Math.min(1,n));cp.style.bottom=S[key]*100+'%';fi.style.height=S[key]*100+'%';cb&&cb()};
+  let d=null;el.onpointerdown=e=>{d={y:e.clientY,v:S[key]};el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)set(d.v+(d.y-e.clientY)/el.clientHeight)};el.onpointerup=()=>d=null;set(S[key])}
+const lcHz=()=>S.lc<.01?0:20*Math.pow(20,S.lc);
+hsl(lc,'lc',()=>lcVal.textContent=S.lc<.01?'OFF':Math.round(lcHz())+' Hz');vsl(gt,'gate',()=>gVal.textContent=S.gate<.01?'OFF':Math.round(-80+60*S.gate)+' dB');
+document.querySelectorAll('.tog').forEach(t=>t.onclick=()=>{t.classList.toggle('off');t.textContent=t.textContent==='SMART'?'MANUAL':t.textContent==='MANUAL'?'SMART':t.textContent==='AUTO'?'MANUAL':'AUTO'});
+
+// ---- focus / auto-zoom: hovering or adjusting a module zooms the shared spectrum to its range
+const RANGE={lowcut:[20,400],gate:[20,20000],level:[20,20000],shape:[80,16000],deess:[2500,20000],comp:[20,20000],eq:[30,16000],sat:[20,20000]};
+let focus=null,z0=20,z1=20000;
+document.querySelectorAll('.mod').forEach(m=>{m.onpointerenter=()=>{focus=m.dataset.m;m.classList.add('hot')};m.onpointerleave=()=>{if(focus===m.dataset.m)focus=null;m.classList.remove('hot')}});
+
+// ---- simulated signal + drawing
+const cv=spec,g=cv.getContext('2d'),W=cv.width,H=cv.height;let t=0,env=-30,sib=0;
+const sat=satV.getContext('2d');
+function draw(){requestAnimationFrame(draw);t+=1/60;
+  const phrase=Math.sin(t*.9)>-.3,syl=.5+.5*Math.sin(t*9+Math.sin(t*2.3)*2);env+=((phrase?-24+10*syl:-62)-env)*.15;sib+=(((Math.sin(t*3.1)>.93)&&phrase?1:0)-sib)*.35;
+  const [r0,r1]=focus?RANGE[focus]:[20,20000];z0*=Math.pow(r0/z0,.12);z1*=Math.pow(r1/z1,.12);
+  const X=f=>Math.log(f/z0)/Math.log(z1/z0)*W,F=x=>z0*Math.pow(z1/z0,x/W);
+  const Y=db=>H-14-(db+66)/66*(H-28),Yc=db=>H/2-db*(H/2-18)/15;
+  g.fillStyle=css('--well');g.fillRect(0,0,W,H);
+  // grid
+  g.font='20px system-ui';g.textAlign='center';
+  for(const f of [30,50,100,200,500,1000,2000,5000,10000,20000]){const x=X(f);if(x<10||x>W-10)continue;g.strokeStyle='#ffffff0d';g.lineWidth=1;g.beginPath();g.moveTo(x,0);g.lineTo(x,H);g.stroke();g.fillStyle='#6b7080';g.fillText(f>=1000?f/1000+'k':f,x,H-4)}
+  g.textAlign='left';
+  // curves of each tone module (dB)
+  const fc=lcHz(),lcDb=f=>fc?-10*Math.log10(1+Math.pow(fc/f,8)):0;
+  const tg=[-5,0,-1,1,6.5,6.5,3.5,3.5],bands=[125,250,500,1000,2000,4000,8000,12000];
+  const shDb=f=>bands.reduce((a,b,i)=>a+tg[i]*S.shape*.6*Math.exp(-Math.pow(Math.log2(f/b),2)*1.6),0);
+  const deDb=f=>-(sib*S.deess*12)*(f>3500?Math.min(1,(f-3500)/1500):0)*(f>15000?Math.max(0,1-(f-15000)/5000):1);
+  const eqDb=f=>(S.lo-.5)*24/(1+Math.pow(f/120,2))+(S.mid-.5)*24*Math.exp(-Math.pow(Math.log2(f/1500),2)*.9)+(S.hi-.5)*24/(1+Math.pow(9000/f,2));
+  const voice=f=>-22+(env+24)*.6-5.6*Math.abs(Math.log2(f/450))-1.5*Math.sin(Math.log2(f)*9+t*3)+sib*16/(1+Math.pow(4500/f,6))+8*Math.exp(-Math.pow(Math.log2(f/35),2));
+  const total=f=>lcDb(f)+shDb(f)+deDb(f)+eqDb(f);
+  const path=(fn)=>{g.beginPath();for(let x=0;x<=W;x+=4){const y=fn(F(x));x?g.lineTo(x,y):g.moveTo(x,y)}};
+  // input (fill) and output (line)
+  path(f=>Y(voice(f)));g.lineTo(W,H);g.lineTo(0,H);g.closePath();g.fillStyle='#ffffff1c';g.fill();
+  path(f=>Y(voice(f)+total(f)+(env+24)*.2));g.strokeStyle=css('--ink');g.lineWidth=2.2;g.stroke();
+  // zero line for curves
+  g.strokeStyle='#ffffff22';g.setLineDash([6,8]);g.beginPath();g.moveTo(0,Yc(0));g.lineTo(W,Yc(0));g.stroke();g.setLineDash([]);
+  const curves=[['lowcut',lcDb,'--c-lowcut'],['shape',shDb,'--c-shape'],['deess',deDb,'--c-deess'],['eq',eqDb,'--c-eq']];
+  for(const [k,fn,c] of curves){const on=!focus||focus===k||!RANGE[focus]||!curves.some(q=>q[0]===focus);
+    path(f=>Yc(Math.max(-15,Math.min(15,fn(f)))));g.strokeStyle=css(c);g.globalAlpha=focus&&curves.some(q=>q[0]===focus)?(focus===k?1:.18):.85;g.lineWidth=focus===k?4:2.4;g.stroke();g.globalAlpha=1}
+  // zoom label
+  g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(focus?`${focus.toUpperCase()} · ${Math.round(z0)}-${z1>=1000?(z1/1000).toFixed(1)+'k':Math.round(z1)} Hz`:'20 Hz - 20 kHz',14,28);
+  // module meters
+  const thr=S.gate<.01?null:-80+60*S.gate;gLev.style.height=Math.max(0,(env+80)/80*100)+'%';gLev.style.bottom='0';gLev.style.background=thr!==null&&env<thr?'#ffc04d':'#8a8f99';gLed.classList.toggle('on',thr!==null&&env<thr);
+  const lg=S.level*Math.max(-6,Math.min(14,.66*(-18-env)))*(phrase?1:.3);lvBar.style.top=(lg>=0?50-lg/14*50:50)+'%';lvBar.style.height=Math.abs(lg)/14*50+'%';lvVal.textContent=(lg>0?'+':'')+lg.toFixed(1)+' dB';
+  deBar.style.height=Math.min(100,sib*S.deess*12/14*100)+'%';
+  const gr=Math.max(0,env+30)*S.comp*.6*(phrase?1:0);cBar.style.height=Math.min(100,gr/20*100)+'%';cLed.classList.toggle('on',gr>1);
+  inF.style.height=Math.max(0,(env+60)/60*(150-22))+'px';outF.style.height=Math.max(0,(Math.min(-14,env*.5-9)+60)/60*(150-22))+'px';
+  // sat icon
+  sat.fillStyle=css('--well');sat.fillRect(0,0,80,80);sat.strokeStyle='#ffffff25';sat.beginPath();sat.moveTo(0,80);sat.lineTo(80,0);sat.stroke();
+  sat.beginPath();for(let i=0;i<=80;i+=2){const x=i/40-1,d=1+S.sat*4,y=40-(Math.tanh(d*(x+.1))-Math.tanh(d*.1))/Math.tanh(d)*34;i?sat.lineTo(i,y):sat.moveTo(i,y)}sat.strokeStyle=css('--acc');sat.lineWidth=3;sat.stroke();
+}
+draw();
+</script>
+</body>
+</html>
