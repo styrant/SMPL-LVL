@@ -28,6 +28,8 @@ class MeterBar;
 class BiSlider;
 class Readout;
 class Spectrum;
+class ModeSwitch;
+class DeltaBtn;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -79,9 +81,13 @@ private:
     std::unique_ptr<ui::BiSlider> eqLo, eqMid, eqHi;
     std::unique_ptr<ui::Readout> levelRead, eqRead;
     std::unique_ptr<ui::LowCutSlider> lowCut;
-    std::unique_ptr<ui::GateFader> gate;
-    std::unique_ptr<ui::Knob> level, shape, comp, deessAmt, deessThr, satKnob;
-    std::unique_ptr<ui::SegButtons> toneSel, satSel;
+    std::unique_ptr<ui::GateFader> gate, compF, satF;
+    std::unique_ptr<ui::Knob> level, shape, deessAmt, deessThr;
+    std::unique_ptr<ui::ModeSwitch> toneSel, satSel;
+    std::array<std::unique_ptr<ui::DeltaBtn>, smpl::kNumModules> deltaBtns;
+    std::unique_ptr<ui::IconButton> deltaBtn;
+    std::unique_ptr<juce::ParameterAttachment> deltaAtt;
+    int deltaVal = 0;
     std::unique_ptr<ui::ToggleBtn> compAuto, deessMode;
     std::array<std::unique_ptr<ui::Slot>, smpl::kNumModules> slots;   // indexed by smpl::Module id
     smpl::Order order = smpl::kDefaultOrder;

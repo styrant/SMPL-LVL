@@ -10,7 +10,7 @@ namespace ids
                           target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz",
-                          sat = "sat", satMode = "satMode";
+                          sat = "sat", satMode = "satMode", delta = "delta";
 }
 
 class SmplLvlProcessor final : public juce::AudioProcessor
@@ -77,7 +77,7 @@ private:
         std::atomic<float>* comp; std::atomic<float>* compAuto;
         std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessSmart; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
         std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
-        std::atomic<float>* sat; std::atomic<float>* satMode;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta;
     } raw {};
     std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };
     static uint32_t pack (const smpl::Order& o) { uint32_t v = 0; for (int k = 0; k < smpl::kNumModules; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }

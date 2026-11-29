@@ -120,6 +120,7 @@ struct Params
     bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
+    int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
 };
 
 class Engine
@@ -157,6 +158,8 @@ public:
         eq3.prepare (sr);
         sat.prepare (sr);
         for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
+        for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); }
+        dPos = 0;
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
@@ -238,8 +241,13 @@ public:
                 delayDry (ch, numCh, s, dry);   // dry path aligned with the processed (latency-delayed) path
                 inMs = meterA * inMs + (1 - meterA) * (mIn / numCh);
 
+                // delta: capture the chosen module's input, compare with its output (latency-aligned)
+                const int dm = p.delta >= 2 ? p.delta - 2 : -1;
+                double before[kMaxCh] {}, dk[kMaxCh] {};
+                int latUpTo = 0, latAt = 0;
                 for (int id : order)
                 {
+                    if (id == dm) for (int c = 0; c < numCh; ++c) before[c] = x[c];
                     switch (id)
                     {
                         case kLowCut: for (int c = 0; c < numCh; ++c) x[c] = lowCut (c, x[c]); break;
@@ -252,7 +260,16 @@ public:
                         case kComp:   if (compOn) { const double cg = compressor (x, numCh, p); for (int c = 0; c < numCh; ++c) x[c] *= cg; } break;
                         default: break;
                     }
+                    latUpTo += moduleLatency (id);
+                    if (id == dm)
+                    {
+                        for (int c = 0; c < numCh; ++c) dk[c] = x[c] - ring (dPre[c], before[c], moduleLatency (id));
+                        latAt = latUpTo;
+                    }
                 }
+                if (p.delta == 1)       for (int c = 0; c < numCh; ++c) dk[c] = x[c] - dry[c] * inG;          // everything SMPL VOX changes
+                else if (dm >= 0)       for (int c = 0; c < numCh; ++c) dk[c] = ring (dOut[c], dk[c], latency() - latAt, true);   // align to full latency
+                dPos = (dPos + 1) % (int) dPre[0].size();
 
                 // loudness of dry input and processed output (K-weighted, ~3 s window, as in short-term LUFS)
                 double pd = 0, pw = 0;
@@ -274,7 +291,8 @@ public:
                 double mOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
-                    const double v = mb > 0 ? x[c] * (1 - mb) + dry[c] * mg * mb : x[c];
+                    double v = mb > 0 ? x[c] * (1 - mb) + dry[c] * mg * mb : x[c];
+                    if (p.delta > 0) v = dk[c] * outG * fade;
                     mOut += v * v;
                     ch[c][s] = (float) v;
                 }
@@ -287,6 +305,16 @@ public:
         }
 
         publish (shOn);
+    }
+
+    // delta delay lines (one write per sample at dPos; read d samples back)
+    std::vector<double> dPre[kMaxCh], dOut[kMaxCh];
+    int dPos = 0;
+    inline double ring (std::vector<double>& b, double in, int d, bool = false)
+    {
+        const int L = (int) b.size();
+        b[(size_t) dPos] = in;
+        return b[(size_t) ((dPos - std::clamp (d, 0, L - 1) + L) % L)];
     }
 
     // ring buffer delaying the dry signal by the plugin latency
@@ -307,6 +335,7 @@ public:
 
     double calibration() const { return cal; }
     int latency() const { return deess.latency() + sat.latency(); }
+    int moduleLatency (int id) const { return id == kDeEss ? deess.latency() : id == kSat ? sat.latency() : 0; }
 
 private:
     static constexpr int kSub = 32;

@@ -51,6 +51,9 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
       p.push_back (std::make_unique<P> (ParameterID { ids::eqHiHz, 1 }, "EQ High Freq", r, 10000.0f, A().withStringFromValueFunction (hz))); }
     p.push_back (std::make_unique<P> (ParameterID { ids::sat, 1 }, "Saturation", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::satMode, 1 }, "Saturation Mode", StringArray { "Even", "Odd", "Crush" }, 0));
+    // Delta listen: index 0 off, 1 whole plugin, 2 + smpl::Module id (order matches the enum)
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::delta, 1 }, "Delta",
+                 StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat" }, 0));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -73,7 +76,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass),
             apvts.getRawParameterValue (ids::eqLow), apvts.getRawParameterValue (ids::eqMid), apvts.getRawParameterValue (ids::eqHigh),
             apvts.getRawParameterValue (ids::eqLoHz), apvts.getRawParameterValue (ids::eqMidHz), apvts.getRawParameterValue (ids::eqHiHz),
-            apvts.getRawParameterValue (ids::sat), apvts.getRawParameterValue (ids::satMode) };
+            apvts.getRawParameterValue (ids::sat), apvts.getRawParameterValue (ids::satMode), apvts.getRawParameterValue (ids::delta) };
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -124,6 +127,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.eqLoHz = raw.eqLoHz->load(); p.eqMidHz = raw.eqMidHz->load(); p.eqHiHz = raw.eqHiHz->load();
     p.satAmount = raw.sat->load() / 100.0f;
     p.satMode = (int) raw.satMode->load();
+    p.delta = (int) raw.delta->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
 
     const int n = buffer.getNumSamples(), nch = jmax (1, getTotalNumOutputChannels());
