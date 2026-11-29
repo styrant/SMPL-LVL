@@ -35,8 +35,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .legend{display:flex;gap:14px;justify-content:center;margin:8px 0 2px;font-size:10px;color:var(--dim);letter-spacing:.08em}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 /* chain */
-.chain{position:relative;height:158px;margin-top:6px}
-.mod{position:absolute;top:0;width:100px;height:156px;display:flex;flex-direction:column;align-items:center;gap:0;padding:4px 2px 6px;border-radius:9px;border:1px solid transparent;transition:left .22s cubic-bezier(.2,.8,.2,1),background .15s,border-color .15s}
+.chain{position:relative;height:182px;margin-top:6px}
+.mod{position:absolute;top:0;width:100px;height:180px;display:flex;flex-direction:column;align-items:center;gap:0;padding:4px 2px 6px;border-radius:9px;border:1px solid transparent;transition:left .22s cubic-bezier(.2,.8,.2,1),background .15s,border-color .15s}
 .mod.hot{background:color-mix(in srgb,var(--ink) 4%,transparent);border-color:var(--edge)}
 .mod.dragging{transition:background .15s;z-index:5;opacity:.92}
 .grip{font-size:12px;color:var(--dim);letter-spacing:2px;line-height:14px;padding:0 8px;border-radius:4px;cursor:grab;touch-action:none}
@@ -45,7 +45,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .chainlbl{position:absolute;top:150px;font-size:9px;letter-spacing:.14em;color:var(--dim);opacity:.7}
 .mod .ctrl{height:88px;flex:none;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;margin-top:2px}
 .mod .ctrl>*{margin-top:0!important}
-.mod>.lbl{height:16px;margin-top:6px;flex:none;position:relative}
+.mod>.lbl{height:16px;margin-top:5px;flex:none;position:relative}
+.mod .drow{height:20px;flex:none;display:flex;align-items:center;justify-content:center;margin-top:3px}
+.dbtn{width:24px;height:16px;border-radius:5px;display:grid;place-items:center;font:600 10px system-ui;background:var(--seg);color:var(--dim);border:1px solid var(--edge);cursor:pointer}
+.dbtn:hover{color:var(--ink)}.dbtn.on{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+.sep{position:absolute;top:10px;width:1px;height:160px;background:var(--edge)}
 .mod>.lbl .led{position:absolute;left:-13px;top:4px}   /* the light sits outside the text so the title itself is centred */
 .mod .sub{height:24px;flex:none;display:flex;align-items:center;justify-content:center}
 .lbl{font-size:10px;color:var(--dim);letter-spacing:.14em;white-space:nowrap;display:flex;align-items:center;gap:5px}
@@ -71,8 +75,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .vsl .cp{position:absolute;left:0;width:24px;height:12px;margin-bottom:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
 .mm{display:flex;align-items:center;gap:6px}
 .mm.k,.mm.g{position:relative;width:100%;justify-content:center}
-.mm.k .mbar{position:absolute;left:calc(50% + 27px + 3px + 15px)}   /* knob centred on the module; meter hangs 15 px outside the knob arc */
-.mm.g .mbar{position:absolute;left:calc(50% + 3px + 15px)}   /* same for the gate fader: 15 px from its track */   /* knob + meter: same visual gap as the gate fader to its meter (the knob arc sits 3 px outside the knob) */
+.mm.k .mwrap{position:absolute;left:calc(50% + 27px + 3px + 15px)}   /* knob centred on the module; meter hangs 15 px outside the knob arc */
+.mm.g .mwrap{position:absolute;left:calc(50% + 3px + 15px)}   /* same for the gate fader: 15 px from its track */   /* knob + meter: same visual gap as the gate fader to its meter (the knob arc sits 3 px outside the knob) */
+.mwrap{position:relative;display:flex;flex-direction:column;align-items:center}
+.mwrap b{font:500 7.5px system-ui;color:var(--dim);line-height:9px}
 .mbar{width:6px;height:56px;border-radius:3px;background:var(--edge);position:relative;overflow:hidden}
 .mbar i{position:absolute;left:0;right:0}
 .mbar.ctr::after{content:"";position:absolute;left:-2px;right:-2px;top:50%;height:1px;background:var(--ink)}
@@ -102,6 +108,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
     <div class="icon" id="viewBtn" title="View settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.4-1.1-.3-.3-.4-.6-.4-1.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.2-4-7.6-9-7.6z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.5" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg></div>
     <div class="t">SMPL <b>VOX</b></div>
     <div class="icon" id="cogBtn" title="Advanced settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></div>
+    <div class="icon" id="dBtn" title="Delta: hear only what SMPL VOX changes" style="font-size:13px">Δ</div>
     <div class="icon" id="abBtn" title="Gain-matched A/B">A/B</div>
     <div class="icon" id="pwrBtn" title="Bypass"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 7.2a8 8 0 1 0 11.4 0"/></svg></div>
   </div>
@@ -122,19 +129,19 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="hsl" id="lc"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="hticks" id="lcTicks"></div>
       <div class="lbl">LOW CUT</div></div>
     <div class="mod" id="m-gate" data-m="gate"><div class="grip">⠿</div><div class="val" id="gVal">OFF</div>
-      <div class="mm g"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mbar"><i id="gLev" style="bottom:0"></i></div></div>
+      <div class="mm g"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mwrap"><b>0</b><div class="mbar"><i id="gLev" style="bottom:0"></i></div><b>-80</b></div></div>
       <div class="lbl"><span class="led" id="gLed"></span>GATE</div></div>
     <div class="mod" id="m-level" data-m="level"><div class="grip">⠿</div>
-      <div class="mm k" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mwrap"><b>+14</b><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div><b>-14</b></div></div>
       <div class="lbl">LEVEL</div><div class="val" id="lvVal" style="font-size:10px;color:var(--dim)">+0.0 dB</div></div>
     <div class="mod" id="m-shape" data-m="shape"><div class="grip">⠿</div><div class="knob" id="kShape" style="width:54px;height:54px;margin-top:6px"></div>
       <div class="lbl">SHAPE</div>
       <div class="seg tone" id="toneSel" style="width:86px"><div data-v="0">BR</div><div data-v="1">PI</div><div data-v="2">WH</div><div data-v="3" class="on">VO</div></div></div>
     <div class="mod" id="m-deess" data-m="deess"><div class="grip">⠿</div>
-      <div class="mm k" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mwrap"><b>0</b><div class="mbar"><i id="deBar" style="top:0;background:var(--acc)"></i></div><b>-14</b></div></div>
       <div class="lbl">DE-ESS</div><div class="tog" id="deMode">SMART</div></div>
     <div class="mod" id="m-comp" data-m="comp"><div class="grip">⠿</div>
-      <div class="mm k" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mwrap"><b>0</b><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div><b>-20</b></div></div>
       <div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog" id="cAuto">AUTO</div></div>
     <div class="mod" id="m-eq" data-m="eq"><div class="grip">⠿</div>
       <div class="eqk" style="margin-top:2px"><div class="kc"><div class="bsl" id="sLo"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>LOW</div><div class="kc"><div class="bsl" id="sMid"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>MID</div><div class="kc"><div class="bsl" id="sHi"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>HIGH</div></div>
@@ -143,7 +150,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="knob" id="kSat" style="width:54px;height:54px;margin-top:6px"></div>
       <div class="lbl">SAT</div><div class="seg" id="satMode" style="width:88px"><div data-v="0" class="on">EV</div><div data-v="1">OD</div><div data-v="2">CR</div></div></div>
   </div>
-  <div style="position:relative;height:14px" id="arrows"></div>
+  
 
   <div class="adv" id="adv">
     <h4>DYNAMICS</h4>
@@ -207,6 +214,10 @@ function seg(el,cb){el.querySelectorAll('div').forEach((b,i)=>b.onclick=()=>{el.
 seg($('toneSel'),v=>S.tone=+v);seg($('satMode'),v=>S.satMode=+v);seg($('shMode'),v=>S.shDyn=+v===1);   // STATIC / DYNAMIC: the tonal line follows the shaper (moves phrase by phrase in DYNAMIC)
 function tog(el,key,on,off,cb){el.onclick=()=>{S[key]=!S[key];el.classList.toggle('off',!S[key]);el.textContent=S[key]?on:off;cb&&cb()}}
 tog($('deMode'),'deSmart','SMART','MANUAL',()=>setDe(S.deSmart?.4:25/60));tog($('cAuto'),'auto','AUTO','MANUAL');
+S.delta=null;   // null, 'all' or a module id
+function setDelta(v){S.delta=S.delta===v?null:v;$('dBtn').classList.toggle('acc',S.delta==='all');document.querySelectorAll('.dbtn').forEach(b=>b.classList.toggle('on',b.dataset.m===S.delta))}
+$('dBtn').onclick=()=>setDelta('all');
+document.addEventListener('click',e=>{const b=e.target.closest('.dbtn');if(b)setDelta(b.dataset.m)});
 $('abBtn').onclick=()=>{S.ab=!S.ab;$('abBtn').classList.toggle('acc',S.ab)};
 $('pwrBtn').onclick=()=>{S.byp=!S.byp;$('pwrBtn').classList.toggle('acc',S.byp);$('plug').classList.toggle('bypassed',S.byp)};
 // trims on IN/OUT meters
@@ -225,7 +236,8 @@ for(const [id,k] of [['fLo','fLo'],['fMid','fMid'],['fHi','fHi']])$(id).oninput=
 document.querySelectorAll('.mod').forEach(m=>{const kids=[...m.children],gi=kids.findIndex(k=>k.classList.contains('grip')),li=kids.findIndex(k=>k.classList.contains('lbl'));
   const ctrl=document.createElement('div');ctrl.className='ctrl';kids.slice(gi+1,li).forEach(k=>ctrl.appendChild(k));m.insertBefore(ctrl,kids[li]);
   const sub=document.createElement('div');sub.className='sub';kids.slice(li+1).forEach(k=>sub.appendChild(k));m.appendChild(sub);
-  m.appendChild(kids[li]);   // title goes last: all titles line up under the lowest buttons
+  const dr=document.createElement('div');dr.className='drow';dr.innerHTML=`<div class="dbtn" data-m="${m.dataset.m}" title="Delta: hear only what this module changes">Δ</div>`;m.appendChild(dr);
+  m.appendChild(kids[li]);   // title goes last: all titles line up under the delta buttons
 });
 
 // ---------- chain: 8 equal slots, drag to reorder ----------
@@ -233,8 +245,8 @@ let order=['lowcut','gate','level','shape','deess','comp','eq','sat'];
 const SW=100.5,X0=0;
 function layoutChain(dragId,dragX){
   order.forEach((id,i)=>{const el=$('m-'+id);el.style.left=(id===dragId?dragX-SW/2:X0+i*SW)+'px'});
-  const ar=$('arrows');ar.innerHTML=`<span class="chainlbl" style="left:0;top:0">IN</span><span class="chainlbl" style="right:0;top:0">OUT</span>`;
-  for(let i=1;i<8;i++)ar.insertAdjacentHTML('beforeend',`<span class="arrow" style="left:${X0+i*SW}px;top:0">›</span>`)}
+  const ch=$('chain');ch.querySelectorAll('.sep').forEach(e=>e.remove());
+  for(let i=1;i<8;i++)ch.insertAdjacentHTML('beforeend',`<div class="sep" style="left:${X0+i*SW}px"></div>`)}
 layoutChain();
 document.querySelectorAll('.mod').forEach(m=>{const id=m.dataset.m,g=m.querySelector('.grip');let dr=null;
   m.onpointerenter=()=>{focus=id;m.classList.add('hot')};m.onpointerleave=()=>{if(focus===id)focus=null;m.classList.remove('hot')};
@@ -300,6 +312,9 @@ function draw(){requestAnimationFrame(draw);
   const Y=db=>H-18-(db+90)/78*(H-30),Yc=db=>H/2-db*(H/2-22)/15;
   g.fillStyle=css('--well');g.fillRect(0,0,W,H);g.font='20px system-ui';g.textAlign='center';
   for(const fr of [20,30,50,100,200,300,500,1000,2000,3000,5000,10000,20000]){const x=X(fr);if(x<14||x>W-14)continue;g.strokeStyle=css('--grid');g.lineWidth=1;g.beginPath();g.moveTo(x,0);g.lineTo(x,H-20);g.stroke();g.fillStyle=css('--dim');g.fillText(fr>=1000?fr/1000+'k':fr,x,H-2)}
+  g.textAlign='right';g.font='18px system-ui';
+  for(const d of [-12,-24,-36,-48,-60,-72]){const y=Y(d);g.strokeStyle=css('--grid');g.beginPath();g.moveTo(44,y);g.lineTo(W,y);g.stroke();g.fillStyle=css('--dim');g.fillText(d,38,y+6)}
+  g.fillText('dB',38,Y(-6)+6);
   g.textAlign='left';
   const tot=fr=>{let a=0;for(const k in curve)a+=curve[k](fr);return a};
   const inDb=new Float64Array(W+1);for(let x=0;x<=W;x+=2)inDb[x]=smoothAt(F(x));
@@ -315,7 +330,8 @@ function draw(){requestAnimationFrame(draw);
   g.beginPath();for(let x=0;x<=W;x+=2){const y=Yc(Math.max(-15,Math.min(15,S.byp?0:tot(F(x)))));x?g.lineTo(x,y):g.moveTo(x,y)}
   g.strokeStyle=css('--acc');g.lineWidth=3.2;g.stroke();
   g.lineTo(W,Yc(0));g.lineTo(0,Yc(0));g.closePath();g.fillStyle=css('--acc');g.globalAlpha=.08;g.fill();g.globalAlpha=1;
-  g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(f?`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`:'20 Hz - 20 kHz',14,28);
+  g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(f?`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`:'20 Hz - 20 kHz',54,28);
+  if(S.delta){g.fillStyle=css('--acc');g.font='600 20px system-ui';g.textAlign='right';g.fillText('Δ '+(S.delta==='all'?'ALL MODULES':S.delta.toUpperCase()),W-14,28);g.textAlign='left'}
   // meters in modules
   const thr=S.gate<.01?null:-80+60*S.gate,closed=thr!==null&&envLevel<thr;
   $('gLev').style.height=Math.max(0,(envLevel+80)/80*100)+'%';$('gLev').style.background=closed?css('--warn'):css('--dim');$('gLed').classList.toggle('on',closed);
