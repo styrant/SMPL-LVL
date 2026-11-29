@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMPL VOX Draft</title>
+<style>
+:root{--hue:350;--acc:hsl(var(--hue) 100% 65%);--acc2:hsl(calc(var(--hue) + 180) 100% 65%);--bg:#121316;--panel:#1b1d22;--edge:#2a2d34;--ink:#e8e9ec;--dim:#8a8f99;--ok:#4dd6a0;--warn:#ffc04d;--well:#0d0e11;--ctl:#262931;--seg:#1f2127;--knobA:#30333b;--knobB:#1a1c21;--mark:rgba(255,255,255,.6);--ledoff:#333}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans-serif;display:flex;justify-content:center;padding:24px 16px}
+.ed{position:relative;width:760px;height:528px;flex:none;background:var(--panel);border:1px solid var(--edge);border-radius:14px}
+.ab{position:absolute}
+.icon{width:28px;height:28px;border-radius:50%;background:var(--ctl);border:1px solid var(--edge);display:grid;place-items:center;color:var(--dim)}
+.icon svg{width:15px;height:15px}
+h1{position:absolute;left:0;right:0;top:20px;margin:0;text-align:center;font-size:22px;letter-spacing:.16em}h1 b{color:var(--acc)}
+.well{background:var(--well);border:1px solid var(--edge);border-radius:8px}
+.meter span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:10px;color:var(--dim);padding:3px 0 4px;background:var(--well);border-radius:0 0 8px 8px}
+.meter span b{color:var(--ink);display:block}
+.tline{position:absolute;left:0;right:0;height:2px;background:var(--mark)}
+.thumb{position:absolute;left:0;right:0;height:3px;background:var(--ink)}
+.thumb::after{content:"";position:absolute;right:0;top:-5px;border:6px solid transparent;border-right-color:var(--ink)}
+.lbl{font-size:11px;color:var(--dim);letter-spacing:.18em;text-align:center;display:flex;justify-content:center;align-items:center;gap:6px}
+.led{width:8px;height:8px;border-radius:50%;background:var(--ledoff)}.led.on{background:var(--warn);box-shadow:0 0 6px var(--warn)}
+.knob{border-radius:50%;background:radial-gradient(circle at 50% 35%,var(--knobA),var(--knobB));border:1px solid var(--edge);position:relative;cursor:ns-resize;touch-action:none;margin:0 auto}
+.knob svg{position:absolute;overflow:visible;pointer-events:none}
+.knob .v{position:absolute;inset:0;display:grid;place-items:center;font-weight:600}
+.seg{display:flex;border:1px solid var(--edge);border-radius:6px;overflow:hidden;height:20px}
+.seg div{flex:1;display:grid;place-items:center;background:var(--seg);color:var(--dim);font:600 10px system-ui;letter-spacing:.06em;cursor:pointer}
+.seg div.on{background:var(--acc);color:#fff}
+.seg.tone div.on[data-c=b]{background:#8a5a34;color:#fff}
+.seg.tone div.on[data-c=p]{background:#ff8fb3;color:#3a0d1c}
+.seg.tone div.on[data-c=w]{background:#f4f4f6;color:#1b1d22}
+.seg.tone div.on[data-c=f]{background:#6b7080;color:#fff}
+.toggle{height:20px;border-radius:6px;display:grid;place-items:center;font:600 10px system-ui;letter-spacing:.08em;cursor:pointer;background:var(--seg);color:var(--dim);border:1px solid var(--edge)}
+.toggle.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+#lcMode.post{background:var(--acc2);border-color:var(--acc2);color:#10261f}
+/* gate fader */
+.fader{position:relative;width:30px;margin:0 auto;cursor:ns-resize;touch-action:none}
+.fader .track{position:absolute;left:12px;width:6px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
+.fader .fill{position:absolute;left:12px;width:6px;bottom:0;border-radius:3px;background:var(--acc)}
+.fader .cap{position:absolute;left:0;width:30px;height:14px;margin-bottom:-7px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge);box-shadow:0 2px 4px rgba(0,0,0,.4)}
+.fader .cap::after{content:"";position:absolute;left:6px;right:6px;top:5px;height:2px;background:var(--ink);border-radius:1px}
+.fader .ticks{position:absolute;left:34px;top:0;bottom:0;font-size:9px;color:var(--dim)}
+.fader .ticks i{position:absolute;font-style:normal;transform:translateY(50%);white-space:nowrap}
+.val{font-size:12px;font-weight:600;text-align:center}
+.note{max-width:760px;margin:14px auto 0;color:var(--dim);font-size:12px}
+.wrap{display:flex;flex-direction:column}
+.hs{position:relative;width:110px;height:24px;margin-top:8px;cursor:ew-resize;touch-action:none}
+.htrack{position:absolute;left:0;right:0;top:9px;height:6px;border-radius:3px;background:var(--edge)}
+.hfill{position:absolute;left:0;top:9px;height:6px;border-radius:3px;background:var(--acc)}
+.hcap{position:absolute;top:2px;width:14px;height:20px;margin-left:-7px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge);box-shadow:0 2px 4px rgba(0,0,0,.4)}
+.hcap::after{content:"";position:absolute;top:5px;bottom:5px;left:5px;width:2px;background:var(--ink);border-radius:1px}
+.hticks{position:relative;width:110px;height:14px;font-size:8px;color:var(--dim)}
+.hticks i{position:absolute;top:0;width:1px;height:4px;background:var(--dim)}
+.hticks b{position:absolute;top:4px;font-weight:400;transform:translateX(-50%)}
+.mod{position:absolute;top:330px;width:110px;display:flex;flex-direction:column;align-items:center;transition:left .22s cubic-bezier(.2,.8,.2,1)}
+.mod.level{top:330px;width:140px}
+.mod.dragging{transition:none;z-index:5;opacity:.9}
+.grip{height:14px;line-height:14px;font-size:13px;color:var(--dim);cursor:grab;user-select:none;letter-spacing:2px;margin-bottom:4px;padding:0 10px;border-radius:4px;touch-action:none}
+.grip:hover{background:var(--ctl);color:var(--ink)}
+.mod.dragging .grip{cursor:grabbing;color:var(--acc)}
+.arrow{position:absolute;top:333px;color:var(--dim);font-size:12px;opacity:.6;transition:left .22s cubic-bezier(.2,.8,.2,1);pointer-events:none;transform:translateX(-50%)}
+.chainlbl{font-size:9px;letter-spacing:.15em;color:var(--dim);opacity:.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="ed" id="ed">
+  <div class="ab icon" style="left:18px;top:16px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="8.5" cy="12" r="1" fill="currentColor"/><circle cx="10.5" cy="8.5" r="1" fill="currentColor"/><circle cx="14.5" cy="9" r="1" fill="currentColor"/></svg></div>
+  <h1>SMPL <b>VOX</b></h1>
+  <div class="ab icon" style="right:18px;top:16px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 4v7"/><path d="M6.5 7.5a7.5 7.5 0 1 0 11 0"/></svg></div>
+
+  <!-- meters + graph -->
+  <div class="ab well meter" style="left:18px;top:58px;width:44px;height:260px"><div class="tline" style="bottom:70%"></div><div class="thumb" style="bottom:50%"></div><span>IN<b>0.0</b></span></div>
+  <div class="ab well" style="left:72px;top:58px;width:562px;height:260px"><div style="position:absolute;left:0;right:0;top:30%;border-top:1px dashed var(--mark);opacity:.5"></div></div>
+  <div class="ab well meter" style="left:644px;top:58px;width:44px;height:260px"><div style="position:absolute;left:0;right:0;top:50%;height:1px;background:var(--mark)"></div><span>GAIN</span></div>
+  <div class="ab well meter" style="left:698px;top:58px;width:44px;height:260px"><div class="tline" style="bottom:70%"></div><div class="thumb" style="bottom:50%"></div><span>OUT<b>0.0</b></span></div>
+
+  <!-- modular chain: LEVEL fixed in the centre; drag modules by their grip -->
+  <div class="mod" id="m-lowcut" data-id="lowcut">
+    <div class="grip" title="Drag to move in the chain">⠿</div>
+    <div class="val" id="lcVal" style="margin-top:14px">OFF</div>
+    <div class="hs" id="lcSlider"><div class="htrack"></div><div class="hfill" id="lcFill"></div><div class="hcap" id="lcCap"></div></div>
+    <div class="hticks" id="lcTicks"></div>
+    <div class="lbl" style="margin-top:8px">LOW CUT</div>
+  </div>
+  <div class="mod" id="m-gate" data-id="gate">
+    <div class="grip" title="Drag to move in the chain">⠿</div>
+    <div class="val" id="gVal">OFF</div>
+    <div class="fader" id="gate" style="height:96px;margin-top:6px">
+      <div class="track"></div><div class="fill" id="gFill"></div><div class="cap" id="gCap"></div>
+      <div class="ticks"><i style="bottom:100%">-20</i><i style="bottom:50%">-50</i><i style="bottom:0%">OFF</i></div>
+    </div>
+    <div class="lbl" style="margin-top:10px"><span class="led" id="gLed"></span>GATE</div>
+  </div>
+  <div class="mod level" id="m-level" data-id="level">
+    <div class="grip" title="Drag to move in the chain">⠿</div>
+    <div class="knob" id="kLevel" style="width:74px;height:74px"></div>
+    <div class="lbl" style="margin-top:12px">LEVEL</div>
+  </div>
+  <div class="mod" id="m-shape" data-id="shape">
+    <div class="grip" title="Drag to move in the chain">⠿</div>
+    <div class="knob" id="kShape" style="width:74px;height:74px"></div>
+    <div class="lbl" style="margin-top:12px">SHAPE</div>
+    <div class="seg tone" style="width:116px;margin:10px auto 0"><div data-c="b">BR</div><div data-c="p" class="on">PI</div><div data-c="w">WH</div><div data-c="f">FL</div></div>
+  </div>
+  <div class="mod" id="m-comp" data-id="comp">
+    <div class="grip" title="Drag to move in the chain">⠿</div>
+    <div class="knob" id="kComp" style="width:74px;height:74px"></div>
+    <div class="lbl" style="margin-top:12px"><span class="led"></span>COMP</div>
+    <div class="toggle on" id="auto" style="width:70px;margin:10px auto 0">AUTO</div>
+  </div>
+  <div id="arrows"></div>
+  <div class="ab chainlbl" style="left:18px;top:330px">IN</div>
+  <div class="ab chainlbl" style="right:18px;top:330px">OUT</div>
+
+  <div class="ab icon" style="right:18px;bottom:18px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/></svg></div>
+</div>
+<p class="note">Draft: <b>SMPL VOX, modular chain (option B).</b> Five equal slots; the signal runs left to right from IN to OUT. Every module, LEVEL included, has a ⠿ grip: drag it and the others slide into place. LEVEL now matches SHAPE and COMP in size. LOW CUT is a left-right slider: drag sideways (Shift for fine control, double-click for OFF); it briefly holds at the 40/60/80/100/120 Hz notches. Where it sits in the chain decides whether it filters before or after LEVEL.</p>
+</div>
+
+<script>
+function knob(el,{v,fmt,big,detents=[],dflt=0}){
+  const s=el.offsetWidth,c=s/2,r=c+4,sw=big?6:(s<50?3:4);
+  el.innerHTML=`<svg width="${s}" height="${s}" style="left:0;top:0"><path class="bg" fill="none" stroke="#2a2d34" stroke-width="${sw}" stroke-linecap="round"/><path class="fg" fill="none" stroke="var(--acc)" stroke-width="${sw}" stroke-linecap="round"/></svg><div class="v" style="font-size:${big?26:(s<50?9:13)}px"></div>`;
+  const svg=el.querySelector('svg'),pol=a=>{const t=(a-90)*Math.PI/180;return[c+r*Math.cos(t),c+r*Math.sin(t)]};
+  const arc=(a0,a1)=>{const[x0,y0]=pol(a0),[x1,y1]=pol(a1);return`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`};
+  svg.querySelector('.bg').setAttribute('d',arc(-135,135));
+  for(const d of detents){const a=(-135+270*d-90)*Math.PI/180;svg.insertAdjacentHTML('beforeend',`<line x1="${c+(r+4)*Math.cos(a)}" y1="${c+(r+4)*Math.sin(a)}" x2="${c+(r+7)*Math.cos(a)}" y2="${c+(r+7)*Math.sin(a)}" stroke="#8a8f99" stroke-width="1.3" stroke-linecap="round"/>`)}
+  const fg=svg.querySelector('.fg'),val=el.querySelector('.v');
+  const upd=n=>{v=Math.max(0,Math.min(1,n));fg.setAttribute('d',v>.002?arc(-135,-135+270*v):'');val.textContent=fmt(v)};
+  let d=null;el.onpointerdown=e=>{d={y:e.clientY,v};el.setPointerCapture(e.pointerId)};
+  el.onpointermove=e=>{if(d)upd(d.v+(d.y-e.clientY)/(e.shiftKey?600:200))};el.onpointerup=()=>d=null;el.ondblclick=()=>upd(dflt);upd(v);
+}
+const lc=v=>v<.01?0:20*Math.pow(20,v);
+// LOW CUT horizontal slider (OFF, 20-400 Hz log) with sticky notches at 40/60/80/100/120 Hz
+(function(){
+  const sl=document.getElementById('lcSlider'),cap=document.getElementById('lcCap'),fill=document.getElementById('lcFill'),val=document.getElementById('lcVal');
+  const hz=v=>v<.01?0:20*Math.pow(20,v),det=[40,60,80,100,120].map(f=>Math.log(f/20)/Math.log(20)),hold=.05;
+  const tk=document.getElementById('lcTicks');det.forEach((d,k)=>{tk.insertAdjacentHTML('beforeend',`<i style="left:${d*100}%"></i>`+((k==0||k==4)?`<b style="left:${d*100}%">${[40,60,80,100,120][k]}</b>`:''))});
+  const toVal=r=>{let off=0;for(const d of det){const s0=d+off;if(r<s0)return r-off;if(r<=s0+hold)return d;off+=hold}return r-off};
+  const toRaw=v=>{let n=0;for(const d of det){if(Math.abs(v-d)<1e-6)return v+n*hold+hold/2;if(d<v)n++}return v+n*hold};
+  let v=0,dr=null;const set=n=>{v=Math.max(0,Math.min(1,n));cap.style.left=(v*100)+'%';fill.style.width=(v*100)+'%';val.textContent=v<.01?'OFF':Math.round(hz(v))+' Hz'};
+  sl.onpointerdown=e=>{dr={x:e.clientX,r:toRaw(v)};sl.setPointerCapture(e.pointerId)};
+  sl.onpointermove=e=>{if(dr)set(toVal(dr.r+(e.clientX-dr.x)/(sl.clientWidth*(e.shiftKey?4:1))))};
+  sl.onpointerup=()=>dr=null;sl.ondblclick=()=>set(0);set(0);
+})();
+knob(document.getElementById('kLevel'),{v:.5,fmt:v=>Math.round(v*100)+'%',dflt:.5});
+knob(document.getElementById('kShape'),{v:0,fmt:v=>v<.01?'OFF':Math.round(v*100)+'%'});
+knob(document.getElementById('kComp'),{v:0,fmt:v=>v<.002?'OFF':Math.round(v*40)+''});
+// ---- modular chain: five equal slots, every module (LEVEL included) can move ----
+let order=['lowcut','gate','level','shape','comp'];
+const ED_W=760,L0=30,R1=730,SW=(R1-L0)/5;
+function layout(ord){const pos={};ord.forEach((id,i)=>pos[id]={x:L0+i*SW,w:SW});return pos}
+function apply(pos,dragId,dragX){
+  for(const id of order){const el=document.getElementById('m-'+id),p=pos[id],w=el.offsetWidth;
+    el.style.left=(id===dragId?dragX-w/2:p.x+p.w/2-w/2)+'px'}
+  const ar=document.getElementById('arrows');ar.innerHTML='';
+  for(let i=0;i<order.length-1;i++){const a=pos[order[i]];
+    ar.insertAdjacentHTML('beforeend',`<div class="arrow" style="left:${a.x+a.w}px">›</div>`)}
+}
+apply(layout(order));
+let drag=null;
+document.querySelectorAll('.mod .grip').forEach(g=>{
+  const el=g.parentElement,id=el.dataset.id;
+  g.onpointerdown=e=>{drag={id,r:document.getElementById('ed').getBoundingClientRect()};el.classList.add('dragging');g.setPointerCapture(e.pointerId);e.preventDefault()};
+  g.onpointermove=e=>{if(!drag)return;const x=e.clientX-drag.r.left,rest=order.filter(o=>o!==id);let best=null;
+    for(let k=0;k<=rest.length;k++){const o=rest.slice();o.splice(k,0,id);const q=layout(o)[id];const d=Math.abs(q.x+q.w/2-x);if(!best||d<best.d)best={d,o}}
+    order=best.o;apply(layout(order),id,Math.max(20,Math.min(ED_W-20,x)))};
+  g.onpointerup=()=>{if(!drag)return;drag=null;el.classList.remove('dragging');apply(layout(order))};
+});
+const au=document.getElementById('auto');au.onclick=()=>{const on=au.classList.toggle('on');au.textContent=on?'AUTO':'MANUAL'};
+document.querySelectorAll('.seg').forEach(s=>s.querySelectorAll('div').forEach(b=>b.onclick=()=>s.querySelectorAll('div').forEach(x=>x.classList.toggle('on',x===b))));
+// gate fader: -80 (OFF) .. -20 dB
+const gate=document.getElementById('gate'),cap=document.getElementById('gCap'),fill=document.getElementById('gFill'),gv=document.getElementById('gVal');
+let g=0;const setG=n=>{g=Math.max(0,Math.min(1,n));cap.style.bottom=(g*100)+'%';fill.style.height=(g*100)+'%';const db=-80+60*g;gv.textContent=g<.01?'OFF':Math.round(db)+' dB';document.getElementById('gLed').classList.toggle('on',g>.01&&db>-45)};
+let gd=null;gate.onpointerdown=e=>{gd={y:e.clientY,v:g};gate.setPointerCapture(e.pointerId)};
+gate.onpointermove=e=>{if(gd)setG(gd.v+(gd.y-e.clientY)/(gate.clientHeight*(e.shiftKey?4:1)))};gate.onpointerup=()=>gd=null;gate.ondblclick=()=>setG(0);setG(0);
+</script>
+</body>
+</html>

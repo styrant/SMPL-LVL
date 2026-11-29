@@ -6,7 +6,7 @@
 namespace ids
 {
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
-                          lowCut = "lowCut", lowCutPost = "lowCutPost", shape = "shape", tone = "tone",
+                          lowCut = "lowCut", shape = "shape", tone = "tone",
                           target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic",
                           comp = "comp", compAuto = "compAuto", bypass = "bypass";
 }
@@ -45,6 +45,10 @@ public:
     juce::AudioProcessorParameter* getBypassParameter() const override { return apvts.getParameter (ids::bypass); }
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // Signal-chain order (module ids from smpl::Module). Saved with the session; read lock-free by the audio thread.
+    std::array<int, 5> getOrder() const;
+    void setOrder (const std::array<int, 5>& o);   // message thread
     smpl::Engine engine;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -57,10 +61,14 @@ private:
     struct Raw
     {
         std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
-        std::atomic<float>* lowCut; std::atomic<float>* lowCutPost; std::atomic<float>* shape; std::atomic<float>* tone;
+        std::atomic<float>* lowCut; std::atomic<float>* shape; std::atomic<float>* tone;
         std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic;
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* bypass;
     } raw {};
+    std::atomic<uint32_t> orderPacked { pack ({ 0, 1, 2, 3, 4 }) };
+    static uint32_t pack (const std::array<int, 5>& o) { uint32_t v = 0; for (int k = 0; k < 5; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }
+    static std::array<int, 5> unpack (uint32_t v) { std::array<int, 5> o {}; for (int k = 0; k < 5; ++k) o[(size_t) k] = (int) ((v >> (3 * k)) & 7); return o; }
+    void loadOrderFromState();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlProcessor)
 };

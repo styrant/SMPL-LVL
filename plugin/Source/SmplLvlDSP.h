@@ -89,13 +89,15 @@ struct PinkGen   // Paul Kellett's refined pink filter
     }
 };
 
+enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kNumModules = 5 };
+
 struct Params
 {
     float inGainDb = 0, outGainDb = 0;
     float amount = 0.5f;        // 0..1 leveller
     float gateDb = -80;         // <= -80 = off
     float lowCutHz = 0;         // 0 = off
-    bool  lowCutPost = false;
+    std::array<int, 5> order { 0, 1, 2, 3, 4 };   // module ids in signal order (see Module)
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 flat
     float targetDb = -18;
@@ -131,6 +133,7 @@ public:
         sr = sampleRate;
         det[0].highShelf (sr, 1500, 4, .707);
         det[1].highPass (sr, 38, .5);
+        gdet[0] = det[0]; gdet[1] = det[1];
         detAlpha = std::exp (-1.0 / (0.05 * sr));
         cal = 0;
         cal = -18.0 - measurePink() + kCalFit;
@@ -142,7 +145,9 @@ public:
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; lastL = -120; cEf = cEs = 0; cGr = 0; cNet = 0; gated = true; opening = false; holdLeft = 0; learnT = 0;
+        ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
+        cEf = cEs = 0; cGr = 0; cNet = 0; learnT = 0; fade = 1; orderInit = false;
+        for (auto& b : gdet) b.reset();
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
@@ -154,6 +159,7 @@ public:
     }
 
     // ch: array of channel pointers (1 or 2), processed in place.
+    // Modules run in p.order; a reorder ducks the output for ~5 ms so the switch doesn't click.
     void process (float* const* ch, int numCh, int n, const Params& p)
     {
         numCh = std::min (numCh, kMaxCh);
@@ -172,20 +178,18 @@ public:
                 inMs = meterA * inMs + (1 - meterA) * m;
                 outMs = meterA * outMs + (1 - meterA) * m * outG * outG;
             }
-            publish (-120, 0, false, false);
+            publish (false);
             return;
         }
 
-        const double A = p.amount;
+        if (! validOrder (p.order)) return;
+        if (! orderInit) { order = p.order; orderInit = true; }
+
         const bool shOn = p.shape > 0;
         const bool compOn = p.compDb > 0.05f;
         if (! compOn) { cEf = cEs = 0; cGr = 0; cNet = 0; }
-        const bool post = p.lowCutPost;
-        const double rel = 4.0 / sr, gcl = 30.0 / sr, gop = kGateOpenDbPerSec / sr;
-        const int holdN = (int) (kGateHoldS * sr);
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
-        const bool gateOn = p.gateDb > -80;
-        double L = -120;
+        const double fadeStep = 1.0 / (0.005 * sr);
 
         int done = 0;
         while (done < n)
@@ -194,74 +198,32 @@ public:
             updateLowCut (p.lowCutHz, len);
             for (int s = done; s < done + len; ++s)
             {
+                // order changes: fade out, swap, fade back in
+                if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; order = p.order; } }
+                else fade = std::min (1.0, fade + fadeStep);
+
                 double x[kMaxCh];
                 double mIn = 0;
-                for (int c = 0; c < numCh; ++c)
-                {
-                    double v = ch[c][s] * inG;
-                    mIn += v * v;
-                    if (! post) v = lowCut (c, v);
-                    x[c] = v;
-                }
+                for (int c = 0; c < numCh; ++c) { x[c] = ch[c][s] * inG; mIn += x[c] * x[c]; }
                 inMs = meterA * inMs + (1 - meterA) * (mIn / numCh);
 
-                if (shOn)
+                for (int id : order)
                 {
-                    double a = 0;
-                    for (int c = 0; c < numCh; ++c) a += x[c];
-                    a /= numCh;
-                    if (shapeListening())   // only learn from real signal: never from silence or the noise floor
-                        for (int b = 0; b < nb; ++b)
-                        {
-                            double y = a;
-                            for (auto& f : ana[b]) y = f.run (y);
-                            E[b] = ea * E[b] + (1 - ea) * y * y;
-                        }
-                    for (int c = 0; c < numCh; ++c)
+                    switch (id)
                     {
-                        double y = x[c];
-                        for (int b = 0; b < nb; ++b) y = eq[c][b].run (y);
-                        x[c] = y;
+                        case kLowCut: for (int c = 0; c < numCh; ++c) x[c] = lowCut (c, x[c]); break;
+                        case kGate:   gateModule (x, numCh, p); break;
+                        case kLevel:  levelModule (x, numCh, p); break;
+                        case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
+                        case kComp:   if (compOn) { const double cg = compressor (x, numCh, p); for (int c = 0; c < numCh; ++c) x[c] *= cg; } break;
+                        default: break;
                     }
                 }
-
-                double m = 0;
-                for (int c = 0; c < numCh; ++c) m += x[c];
-                m /= numCh;
-                double k = m;
-                for (auto& f : det) k = f.run (k);
-                ms = detAlpha * ms + (1 - detAlpha) * k * k;
-                L = 10 * std::log10 (ms + 1e-12) + cal;
-                lastL = L;
-
-                // gate with 3 dB hysteresis and a short hold, so it doesn't chatter around the threshold
-                if (! gateOn) { if (gated) opening = true; gated = false; holdLeft = 0; }
-                else if (gated)
-                {
-                    if (L >= p.gateDb) { gated = false; opening = true; }
-                }
-                else if (L < p.gateDb - kGateHystDb) { if (++holdLeft > holdN) { gated = true; holdLeft = 0; } }
-                else holdLeft = 0;
-
-                // gate gain works on its own too: with LEVEL at 0 the gated gain is -24 dB
-                const double gt = gated ? -24 + 12 * A
-                                        : std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * A;
-                if (gated)            g = g > gt ? std::max (gt, g - gcl) : std::min (gt, g + gop);   // close at 30 dB/s
-                else if (opening)     { g = std::min (gt, g + gop); if (g >= gt) opening = false; }  // open in ~10 ms, no click
-                else if (gt < g)      g = gt;                                                         // attack instant
-                else                  g = std::min (gt, g + rel);                                     // release 4 dB/s
-
-                const double lin = std::pow (10.0, g / 20);
-                double y[kMaxCh];
-                for (int c = 0; c < numCh; ++c) y[c] = x[c] * lin;
-                const double cg = compOn ? compressor (y, numCh, p) : 1.0;
 
                 double mOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
-                    double v = y[c] * cg;
-                    if (post) v = lowCut (c, v);
-                    v *= outG;
+                    const double v = x[c] * outG * fade;
                     mOut += v * v;
                     ch[c][s] = (float) v;
                 }
@@ -273,7 +235,14 @@ public:
             done += len;
         }
 
-        publish (L, g, gated, shOn);
+        publish (shOn);
+    }
+
+    static bool validOrder (const std::array<int, 5>& o)
+    {
+        int seen = 0;
+        for (int id : o) { if (id < 0 || id >= kNumModules || (seen & (1 << id))) return false; seen |= 1 << id; }
+        return true;
     }
 
     double calibration() const { return cal; }
@@ -284,10 +253,88 @@ private:
     static constexpr double kGateHystDb = 3.0, kGateHoldS = 0.05, kGateOpenDbPerSec = 2500.0;
 
     double sr = 48000;
+    std::array<int, 5> order { 0, 1, 2, 3, 4 };
+    bool orderInit = false;
+    double fade = 1.0;
+
+    // leveller: K-weighting-style RMS detector (also used, as a copy, by the gate)
     Biquad det[2];
-    double detAlpha = 0, cal = 0, ms = 0, g = 0;
-    bool gated = true, opening = false;
+    double detAlpha = 0, cal = 0, ms = 0, g = 0, lastL = -120;
+
+    // gate: own detector at its position in the chain
+    Biquad gdet[2];
+    double gms = 0, gg = 0;   // gate gain in dB (0 open, -24 closed)
+    bool gateClosed = false;
     int holdLeft = 0;
+    static constexpr double kGateClosedDb = -24.0;
+
+    // shaper input level (so it only learns from real signal)
+    double shMs = 0, shL = -120;
+
+    inline double detect (Biquad* f, double& state, const double* x, int numCh) const
+    {
+        double m = 0;
+        for (int c = 0; c < numCh; ++c) m += x[c];
+        m /= numCh;
+        const double k = f[1].run (f[0].run (m));
+        state = detAlpha * state + (1 - detAlpha) * k * k;
+        return 10 * std::log10 (state + 1e-12) + cal;
+    }
+
+    // Gate: 3 dB hysteresis, 50 ms hold, opens in ~10 ms, closes at 30 dB/s to -24 dB.
+    inline void gateModule (double* x, int numCh, const Params& p)
+    {
+        const double L = detect (gdet, gms, x, numCh);
+        const bool on = p.gateDb > -80;
+        if (! on) gateClosed = false;
+        else if (gateClosed) { if (L >= p.gateDb) gateClosed = false; }
+        else if (L < p.gateDb - kGateHystDb) { if (++holdLeft > (int) (kGateHoldS * sr)) { gateClosed = true; holdLeft = 0; } }
+        else holdLeft = 0;
+
+        const double target = gateClosed ? kGateClosedDb : 0.0;
+        gg = gg > target ? std::max (target, gg - 30.0 / sr) : std::min (target, gg + kGateOpenDbPerSec / sr);
+        if (gg < -1e-6)
+        {
+            const double lin = std::pow (10.0, gg / 20);
+            for (int c = 0; c < numCh; ++c) x[c] *= lin;
+        }
+    }
+
+    // Leveller (measured from the reference): ~3:1 toward the target, max +14 dB, instant attack, 4 dB/s release.
+    inline void levelModule (double* x, int numCh, const Params& p)
+    {
+        const double L = detect (det, ms, x, numCh);
+        lastL = L;
+        const double gt = std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * p.amount;
+        g = gt < g ? gt : std::min (gt, g + 4.0 / sr);
+        if (std::abs (g) > 1e-6)
+        {
+            const double lin = std::pow (10.0, g / 20);
+            for (int c = 0; c < numCh; ++c) x[c] *= lin;
+        }
+    }
+
+    inline void shapeModule (double* x, int numCh, double ea)
+    {
+        double a = 0;
+        for (int c = 0; c < numCh; ++c) a += x[c];
+        a /= numCh;
+        shMs = detAlpha * shMs + (1 - detAlpha) * a * a;
+        shL = 10 * std::log10 (shMs + 1e-12);
+        if (shapeListening())   // only learn from real signal: never from silence or the noise floor
+            for (int b = 0; b < nb; ++b)
+            {
+                double y = a;
+                for (auto& f : ana[b]) y = f.run (y);
+                E[b] = ea * E[b] + (1 - ea) * y * y;
+            }
+        for (int c = 0; c < numCh; ++c)
+        {
+            double y = x[c];
+            for (int b = 0; b < nb; ++b) y = eq[c][b].run (y);
+            x[c] = y;
+        }
+    }
     double inMs = 0, outMs = 0;
 
     // low cut: 24 dB/oct (two 2nd-order sections) per channel
@@ -303,9 +350,8 @@ private:
     double E[kMaxBands] {}, EL[kMaxBands] {}, gs[kMaxBands] {}, gApplied[kMaxBands] {};
     bool haveLong = false;
     double learnT = 0;
-    double lastL = -120;
     static constexpr double kShapeFloorDb = -55.0;   // shaper ignores signal below this detector level
-    bool shapeListening() const { return ! gated && lastL > kShapeFloorDb; }   // seconds of (ungated) signal learned in static shape mode
+    bool shapeListening() const { return ! gateClosed && shL > kShapeFloorDb; }
     double ref[3][kMaxBands] {};
 
     // ---------------- one-knob compressor ----------------
@@ -344,15 +390,15 @@ private:
         return std::pow (10.0, net / 20);
     }
 
-    void publish (double L, double gain, bool gt, bool shOn)
+    void publish (bool shOn)
     {
         tele.compGr = (float) cGr;
         tele.compGain = (float) cNet;
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
-        tele.detDb = (float) L;
-        tele.gainDb = (float) gain;
-        tele.gated = gt;
+        tele.detDb = (float) lastL;
+        tele.gainDb = (float) g;
+        tele.gated = gateClosed;
         tele.shaperOn = shOn;
         for (int b = 0; b < nb; ++b) tele.band[(size_t) b] = (float) gs[b];
     }

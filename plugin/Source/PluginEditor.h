@@ -20,6 +20,10 @@ class Graph;
 class IconButton;
 class ViewPopup;
 class AdvancedPanel;
+class ToggleBtn;
+class LowCutSlider;
+class GateFader;
+class Slot;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -68,8 +72,16 @@ private:
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
     std::unique_ptr<ui::GainMeter> gainMeter;
     std::unique_ptr<ui::Graph> graph;
-    std::unique_ptr<ui::Knob> lowCut, gate, level, shape, comp;
-    std::unique_ptr<ui::SegButtons> lcMode, toneSel, compAuto;
+    std::unique_ptr<ui::LowCutSlider> lowCut;
+    std::unique_ptr<ui::GateFader> gate;
+    std::unique_ptr<ui::Knob> level, shape, comp;
+    std::unique_ptr<ui::SegButtons> toneSel;
+    std::unique_ptr<ui::ToggleBtn> compAuto;
+    std::array<std::unique_ptr<ui::Slot>, 5> slots;   // indexed by smpl::Module id
+    std::array<int, 5> order { 0, 1, 2, 3, 4 };
+    int dragId = -1;
+    void layoutSlots (bool animate);
+    void dragSlot (int id, float x);
     std::unique_ptr<ui::AdvancedPanel> advanced;
     std::unique_ptr<ui::ViewPopup> viewPopup;
     std::unique_ptr<juce::ParameterAttachment> bypassAtt;

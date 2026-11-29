@@ -19,7 +19,6 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
                                       A().withStringFromValueFunction ([] (float v, int) { return v <= -79.5f ? String ("OFF") : String (roundToInt (v)) + " dB"; })));
     p.push_back (std::make_unique<P> (ParameterID { ids::lowCut, 1 }, "Low Cut", NormalisableRange<float> (0, 1), 0.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { const auto hz = lowCutHzFromNorm (v); return hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz"; })));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::lowCutPost, 1 }, "Low Cut Post", false));
     p.push_back (std::make_unique<P> (ParameterID { ids::shape, 1 }, "Shape", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::tone, 1 }, "Shape Target", StringArray { "Brown", "Pink", "White", "Flat" }, 1));
     p.push_back (std::make_unique<P> (ParameterID { ids::target, 1 }, "Target", NormalisableRange<float> (-30, -6, 0.5f), -18.0f, A().withStringFromValueFunction (db)));
@@ -43,7 +42,7 @@ SmplLvlProcessor::SmplLvlProcessor()
 {
     raw = { apvts.getRawParameterValue (ids::inGain), apvts.getRawParameterValue (ids::outGain),
             apvts.getRawParameterValue (ids::level), apvts.getRawParameterValue (ids::gate),
-            apvts.getRawParameterValue (ids::lowCut), apvts.getRawParameterValue (ids::lowCutPost),
+            apvts.getRawParameterValue (ids::lowCut),
             apvts.getRawParameterValue (ids::shape), apvts.getRawParameterValue (ids::tone),
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
             apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic),
@@ -76,7 +75,7 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.amount = raw.level->load() / 100.0f;
     p.gateDb = raw.gate->load();
     p.lowCutHz = lowCutHzFromNorm (raw.lowCut->load());
-    p.lowCutPost = raw.lowCutPost->load() > 0.5f;
+    p.order = unpack (orderPacked.load());
     p.shape = raw.shape->load() / 100.0f;
     p.tone = (int) raw.tone->load();
     p.targetDb = raw.target->load();
@@ -100,7 +99,29 @@ void SmplLvlProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (ValueTree::fromXml (*xml));
+            loadOrderFromState();
+        }
+}
+
+std::array<int, 5> SmplLvlProcessor::getOrder() const { return unpack (orderPacked.load()); }
+
+void SmplLvlProcessor::setOrder (const std::array<int, 5>& o)
+{
+    if (! smpl::Engine::validOrder (o)) return;
+    orderPacked = pack (o);
+    String s;
+    for (int id : o) s << id << ",";
+    apvts.state.setProperty ("order", s.dropLastCharacters (1), nullptr);
+}
+
+void SmplLvlProcessor::loadOrderFromState()
+{
+    auto t = StringArray::fromTokens (apvts.state.getProperty ("order", "0,1,2,3,4").toString(), ",", "");
+    std::array<int, 5> o { 0, 1, 2, 3, 4 };
+    if (t.size() == 5) for (int k = 0; k < 5; ++k) o[(size_t) k] = t[k].getIntValue();
+    if (smpl::Engine::validOrder (o)) orderPacked = pack (o);
 }
 
 AudioProcessorEditor* SmplLvlProcessor::createEditor() { return new SmplLvlEditor (*this); }

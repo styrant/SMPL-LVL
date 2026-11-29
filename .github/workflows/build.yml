@@ -40,13 +40,13 @@ jobs:
           curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
           7z x -y pluginval.zip > /dev/null
           ./pluginval.exe --strictness-level 5 --skip-gui-tests --validate-in-process --output-dir pluginval-logs \
-            --validate "build/SMPL_LVL_artefacts/Release/VST3/SMPL-LVL.vst3"
+            --validate "build/SMPL_VOX_artefacts/Release/VST3/SMPL VOX.vst3"
 
       - name: Upload VST3
         uses: actions/upload-artifact@v4
         with:
-          name: SMPL-LVL-Windows-VST3
-          path: build/SMPL_LVL_artefacts/Release/VST3
+          name: SMPL-VOX-Windows-VST3
+          path: build/SMPL_VOX_artefacts/Release/VST3
 
       - name: Upload pluginval log
         if: always()

@@ -2,6 +2,7 @@
 // usage: engine_test in.f32 out.f32 amount [shape tone gate lowcut]
 #include "../Source/SmplLvlDSP.h"
 #include <cstdio>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <vector>
@@ -27,6 +28,8 @@ int main (int argc, char** argv)
     if (argc > 8) p.shapeDynamic = std::atoi (argv[8]) != 0;
     if (const char* c = std::getenv ("COMP")) p.compDb = (float) std::atof (c);
     if (const char* c = std::getenv ("AUTOGAIN")) p.compAutoGain = std::atoi (c) != 0;
+    if (const char* o = std::getenv ("ORDER"))   // e.g. ORDER=0,1,2,3,4 (lowcut,gate,level,shape,comp)
+        for (int k = 0; k < 5 && o[0]; ++k) { p.order[(size_t) k] = std::atoi (o); while (*o && *o != ',') ++o; if (*o) ++o; }
     const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz
 
     smpl::Engine e;
@@ -35,6 +38,8 @@ int main (int argc, char** argv)
     for (size_t i = 0; i < x.size(); i += 480)   // odd block size on purpose
     {
         if (sweep) { const double t = (double) i / 48000; p.lowCutHz = (float) (20 * std::pow (15.0, 0.5 - 0.5 * std::cos (t * 2.0))); }
+        if (const char* sw = std::getenv ("SWAP_AT"))   // reverse the chain order at this many seconds (tests the crossfade)
+            if (i == (size_t) (std::atof (sw) * 48000) / 480 * 480) std::reverse (p.order.begin(), p.order.end());
         float* ch[1] = { x.data() + i };
         e.process (ch, 1, (int) std::min<size_t> (480, x.size() - i), p);
         if (std::getenv ("PRINT_BANDS") && i % 48000 == 0)   // once per second: shaper EQ per band (dB)

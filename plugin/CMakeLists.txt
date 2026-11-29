@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SMPL_LVL VERSION 0.1.0)
+project(SMPL_VOX VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,21 +17,21 @@ else()
     FetchContent_MakeAvailable(JUCE)
 endif()
 
-option(SMPL_LVL_STANDALONE "Also build the standalone app (future editor)" OFF)
+option(SMPL_VOX_STANDALONE "Also build the standalone app (future editor)" OFF)
 set(SMPL_FORMATS VST3)
 if(APPLE)
     list(APPEND SMPL_FORMATS AU)
 endif()
-if(SMPL_LVL_STANDALONE)
+if(SMPL_VOX_STANDALONE)
     list(APPEND SMPL_FORMATS Standalone)
 endif()
 
-juce_add_plugin(SMPL_LVL
+juce_add_plugin(SMPL_VOX
     COMPANY_NAME "SMPL"
     PLUGIN_MANUFACTURER_CODE Smpl
     PLUGIN_CODE Slvl
     FORMATS ${SMPL_FORMATS}
-    PRODUCT_NAME "SMPL-LVL"
+    PRODUCT_NAME "SMPL VOX"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
@@ -42,17 +42,17 @@ juce_add_plugin(SMPL_LVL
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE)
 
-target_sources(SMPL_LVL PRIVATE
+target_sources(SMPL_VOX PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
-target_compile_definitions(SMPL_LVL PUBLIC
+target_compile_definitions(SMPL_VOX PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-target_link_libraries(SMPL_LVL
+target_link_libraries(SMPL_VOX
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
