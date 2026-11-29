@@ -25,6 +25,8 @@ int main (int argc, char** argv)
     if (argc > 6) p.gateDb = (float) std::atof (argv[6]);
     if (argc > 7) p.lowCutHz = (float) std::atof (argv[7]);
     if (argc > 8) p.shapeDynamic = std::atoi (argv[8]) != 0;
+    if (const char* c = std::getenv ("COMP")) p.compDb = (float) std::atof (c);
+    if (const char* c = std::getenv ("AUTOGAIN")) p.compAutoGain = std::atoi (c) != 0;
     const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz
 
     smpl::Engine e;

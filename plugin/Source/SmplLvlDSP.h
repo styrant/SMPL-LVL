@@ -102,6 +102,8 @@ struct Params
     float shapeSpeedS = 0.4f;
     float shapeRangeDb = 6;
     bool  shapeDynamic = false; // false = learn the average and apply a slow, near-static EQ
+    float compDb = 0;           // one-knob compressor amount (dB of drive into the curve); 0 = off
+    bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
     bool  bypass = false;
 };
 
@@ -117,7 +119,7 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 };
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
         std::array<std::atomic<float>, kMaxBands> band {};
@@ -140,7 +142,7 @@ public:
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; lastL = -120; gated = true; opening = false; holdLeft = 0; learnT = 0;
+        ms = 0; g = 0; lastL = -120; cEf = cEs = 0; cGr = 0; cNet = 0; gated = true; opening = false; holdLeft = 0; learnT = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
@@ -176,6 +178,8 @@ public:
 
         const double A = p.amount;
         const bool shOn = p.shape > 0;
+        const bool compOn = p.compDb > 0.05f;
+        if (! compOn) { cEf = cEs = 0; cGr = 0; cNet = 0; }
         const bool post = p.lowCutPost;
         const double rel = 4.0 / sr, gcl = 30.0 / sr, gop = kGateOpenDbPerSec / sr;
         const int holdN = (int) (kGateHoldS * sr);
@@ -248,10 +252,14 @@ public:
                 else                  g = std::min (gt, g + rel);                                     // release 4 dB/s
 
                 const double lin = std::pow (10.0, g / 20);
+                double y[kMaxCh];
+                for (int c = 0; c < numCh; ++c) y[c] = x[c] * lin;
+                const double cg = compOn ? compressor (y, numCh, p) : 1.0;
+
                 double mOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
-                    double v = x[c] * lin;
+                    double v = y[c] * cg;
                     if (post) v = lowCut (c, v);
                     v *= outG;
                     mOut += v * v;
@@ -300,8 +308,46 @@ private:
     bool shapeListening() const { return ! gated && lastL > kShapeFloorDb; }   // seconds of (ungated) signal learned in static shape mode
     double ref[3][kMaxBands] {};
 
+    // ---------------- one-knob compressor ----------------
+    // Fitted to reference renders (analysis/fit_comp*.py): drive D into a very wide soft knee that ends in
+    // near-limiting just under 0 dBFS; linked sample-peak detector with instant attack and a two-stage,
+    // program-dependent release (fast stage + a slow stage that builds up while compressing).
+    // Built-in makeup = +D. Auto gain removes the boost a typical (levelled) vocal would get at this setting.
+    static constexpr double kCompT = -1.62, kCompR = 35.5, kCompW = 40.85;
+    static constexpr double kCompFastRel = 0.0115, kCompSlowCharge = 0.55, kCompSlowRel = 0.235;
+    // Auto gain reference: net gain at this detector level is removed (loudness-matched on a levelled vocal).
+    static constexpr double kAutoRefPeakDb = -12.0;   // calibrated so a levelled vocal keeps its loudness
+    static double autoMakeup (double D) { return D - compCurve (kAutoRefPeakDb + D); }
+    double cEf = 0, cEs = 0, cGr = 0, cNet = 0;
+
+    static double compCurve (double P)
+    {
+        const double o = P - kCompT;
+        if (2 * o < -kCompW) return 0;
+        if (2 * o > kCompW) return o * (1 - 1 / kCompR);
+        return (1 - 1 / kCompR) * (o + kCompW / 2) * (o + kCompW / 2) / (2 * kCompW);
+    }
+
+    inline double compressor (const double* y, int numCh, const Params& p)
+    {
+        const double D = p.compDb;
+        double pk = 0;
+        for (int c = 0; c < numCh; ++c) pk = std::max (pk, std::abs (y[c]));   // linked: louder channel wins
+        const double e = pk * std::pow (10.0, D / 20);
+        cEf = e > cEf ? e : cEf * std::exp (-1.0 / (kCompFastRel * sr));
+        cEs = cEf > cEs ? cEs + (cEf - cEs) * (1 - std::exp (-1.0 / (kCompSlowCharge * sr)))
+                        : cEs * std::exp (-1.0 / (kCompSlowRel * sr));
+        cGr = compCurve (20 * std::log10 (std::max (cEf, cEs) + 1e-12));
+        double net = D - cGr;
+        if (p.compAutoGain) net -= autoMakeup (D);   // fixed compensation: no tracking, so no pumping
+        cNet = net;
+        return std::pow (10.0, net / 20);
+    }
+
     void publish (double L, double gain, bool gt, bool shOn)
     {
+        tele.compGr = (float) cGr;
+        tele.compGain = (float) cNet;
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
         tele.detDb = (float) L;

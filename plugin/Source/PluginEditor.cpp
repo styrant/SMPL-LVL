@@ -733,14 +733,18 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                                     [] (float v) { return String (roundToInt (v * 100)) + "%"; });
     shape = std::make_unique<Knob> (*this, *s.getParameter (ids::shape), "Shape", false,
                                     [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
+    comp = std::make_unique<Knob> (*this, *s.getParameter (ids::comp), "Comp", false,
+                                   [] (float v) { return v < 0.002f ? String ("OFF") : String (roundToInt (v * 40)); });
+    comp->ledOn = [this] { return proc.engine.tele.compGr.load() > 1.0f; };
+    compAuto = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::compAuto), StringArray { "MANUAL", "AUTO" });
     lcMode = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::lowCutPost), StringArray { "PRE", "POST" });
     toneSel = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::tone), StringArray { "BRN", "PINK", "WHT", "FLAT" });
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
     viewPopup = std::make_unique<ui::ViewPopup> (*this);
 
     for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(),
-                                                            gainMeter.get(), graph.get(), lowCut.get(), gate.get(), level.get(), shape.get(),
-                                                            lcMode.get(), toneSel.get() })
+                                                            gainMeter.get(), graph.get(), lowCut.get(), gate.get(), level.get(), shape.get(), comp.get(),
+                                                            lcMode.get(), toneSel.get(), compAuto.get() })
         content.addAndMakeVisible (c);
     content.addChildComponent (advanced.get());
     content.addChildComponent (viewPopup.get());
@@ -858,9 +862,11 @@ void SmplLvlEditor::layoutContent()
     level->setBounds (cx - bigW / 2, cy, bigW, 170);
     gate->setBounds (cx - bigW / 2 - gap - smallW, cy, smallW, 120);
     lowCut->setBounds (gate->getX() - gap - smallW, cy, smallW, 120);
-    shape->setBounds (cx + bigW / 2 + gap + 20, cy, smallW, 120);
+    shape->setBounds (cx + bigW / 2 + gap, cy, smallW, 120);
+    comp->setBounds (shape->getRight() + gap, cy, smallW, 120);
     lcMode->setBounds (lowCut->getBounds().getCentreX() - 43, cy + 122, 86, 20);
-    const int tw = toneSel->preferredWidth() + 8;
+    compAuto->setBounds (comp->getBounds().getCentreX() - 46, cy + 122, 92, 20);
+    const int tw = 164;
     toneSel->setBounds (shape->getBounds().getCentreX() - tw / 2, cy + 122, tw, 20);
 
     advanced->setBounds (pad, kH - 18, W - 2 * pad - 44, kAdvH - 10);
@@ -877,15 +883,15 @@ void SmplLvlEditor::timerCallback()
 
     inMeter->levelDb = t.inDb; inMeter->targetDb = target; inMeter->gateDb = gateDb;
     outMeter->levelDb = t.outDb; outMeter->targetDb = target;
-    gainMeter->gainDb = t.gainDb;
+    gainMeter->gainDb = t.gainDb + t.compGain;
     graph->targetDb = target; graph->gateDb = gateDb;
-    graph->push ({ t.detDb.load(), t.gainDb.load(), active && ! bypassed });
+    graph->push ({ t.detDb.load(), t.gainDb.load() + t.compGain.load(), active && ! bypassed });
     graph->showBands = t.shaperOn.load();
     graph->numBands = t.numBands.load();
     for (int i = 0; i < graph->numBands; ++i) { graph->bands[(size_t) i] = t.band[(size_t) i]; graph->bandHz[(size_t) i] = t.bandHz[(size_t) i]; }
     advanced->gainDb = t.gainDb; advanced->inputDb = t.detDb;
 
-    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gainMeter.get(), graph.get(), gate.get() })
+    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gainMeter.get(), graph.get(), gate.get(), comp.get() })
         c->repaint();
     if (advanced->isVisible()) advanced->repaint();
 }

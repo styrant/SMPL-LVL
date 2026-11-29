@@ -28,6 +28,9 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeRange, 1 }, "Shape Range", NormalisableRange<float> (2, 12, 0.5f), 6.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return String::charToString (0xb1) + String (v, 1) + " dB"; })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::shapeDynamic, 1 }, "Shape Dynamic", false));
+    p.push_back (std::make_unique<P> (ParameterID { ids::comp, 1 }, "Comp", NormalisableRange<float> (0, 40, 0.1f), 0.0f,
+                                      A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::compAuto, 1 }, "Comp Auto Gain", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     return { p.begin(), p.end() };
 }
@@ -44,6 +47,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::shape), apvts.getRawParameterValue (ids::tone),
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
             apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic),
+            apvts.getRawParameterValue (ids::comp), apvts.getRawParameterValue (ids::compAuto),
             apvts.getRawParameterValue (ids::bypass) };
 }
 
@@ -79,6 +83,8 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.shapeSpeedS = raw.shapeSpeed->load() / 1000.0f;
     p.shapeRangeDb = raw.shapeRange->load();
     p.shapeDynamic = raw.shapeDynamic->load() > 0.5f;
+    p.compDb = raw.comp->load();
+    p.compAutoGain = raw.compAuto->load() > 0.5f;
     p.bypass = raw.bypass->load() > 0.5f;
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples(), p);

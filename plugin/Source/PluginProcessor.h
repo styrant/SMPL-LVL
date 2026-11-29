@@ -7,7 +7,8 @@ namespace ids
 {
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
                           lowCut = "lowCut", lowCutPost = "lowCutPost", shape = "shape", tone = "tone",
-                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", bypass = "bypass";
+                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic",
+                          comp = "comp", compAuto = "compAuto", bypass = "bypass";
 }
 
 class SmplLvlProcessor final : public juce::AudioProcessor
@@ -57,7 +58,8 @@ private:
     {
         std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
         std::atomic<float>* lowCut; std::atomic<float>* lowCutPost; std::atomic<float>* shape; std::atomic<float>* tone;
-        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic; std::atomic<float>* bypass;
+        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic;
+        std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* bypass;
     } raw {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlProcessor)

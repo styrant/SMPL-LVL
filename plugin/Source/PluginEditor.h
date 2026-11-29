@@ -68,8 +68,8 @@ private:
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
     std::unique_ptr<ui::GainMeter> gainMeter;
     std::unique_ptr<ui::Graph> graph;
-    std::unique_ptr<ui::Knob> lowCut, gate, level, shape;
-    std::unique_ptr<ui::SegButtons> lcMode, toneSel;
+    std::unique_ptr<ui::Knob> lowCut, gate, level, shape, comp;
+    std::unique_ptr<ui::SegButtons> lcMode, toneSel, compAuto;
     std::unique_ptr<ui::AdvancedPanel> advanced;
     std::unique_ptr<ui::ViewPopup> viewPopup;
     std::unique_ptr<juce::ParameterAttachment> bypassAtt;
