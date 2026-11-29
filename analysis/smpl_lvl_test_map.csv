@@ -1,0 +1,70 @@
+start_s,end_s,segment,rms_dbfs
+0.0,1.0,silence,
+1.0,1.5,sync impulse -6 dBFS peak,
+1.5,3.0,silence,
+3.0,6.0,A stair up pink,-60
+6.0,9.0,A stair up pink,-57
+9.0,12.0,A stair up pink,-54
+12.0,15.0,A stair up pink,-51
+15.0,18.0,A stair up pink,-48
+18.0,21.0,A stair up pink,-45
+21.0,24.0,A stair up pink,-42
+24.0,27.0,A stair up pink,-39
+27.0,30.0,A stair up pink,-36
+30.0,33.0,A stair up pink,-33
+33.0,36.0,A stair up pink,-30
+36.0,39.0,A stair up pink,-27
+39.0,42.0,A stair up pink,-24
+42.0,45.0,A stair up pink,-21
+45.0,48.0,A stair up pink,-18
+48.0,51.0,A stair up pink,-15
+51.0,54.0,B stair down pink,-15
+54.0,57.0,B stair down pink,-20
+57.0,60.0,B stair down pink,-25
+60.0,63.0,B stair down pink,-30
+63.0,66.0,B stair down pink,-35
+66.0,69.0,B stair down pink,-40
+69.0,72.0,B stair down pink,-45
+72.0,75.0,B stair down pink,-50
+75.0,78.0,B stair down pink,-55
+78.0,81.0,B stair down pink,-60
+81.0,84.0,silence,
+84.0,90.0,C base,-36
+90.0,95.0,C jump +12,-24
+95.0,101.0,C base,-36
+101.0,106.0,C jump -12,-48
+106.0,112.0,C base,-36
+112.0,112.25,C burst +12 0.25s,-24
+112.25,116.25,C base,-36
+116.25,117.25,C burst +12 1s,-24
+117.25,121.25,C base,-36
+121.25,121.75,C dropout -12 0.5s,-48
+121.75,125.75,C base,-36
+125.75,131.75,C base,-27
+131.75,136.75,C jump +12,-15
+136.75,142.75,C base,-27
+142.75,147.75,C jump -12,-39
+147.75,153.75,C base,-27
+153.75,154.0,C burst +12 0.25s,-15
+154.0,158.0,C base,-27
+158.0,159.0,C burst +12 1s,-15
+159.0,163.0,C base,-27
+163.0,163.5,C dropout -12 0.5s,-39
+163.5,167.5,C base,-27
+167.5,170.5,silence,
+170.5,174.5,D ref pink,-24
+174.5,179.5,D white (bright),-24
+179.5,183.5,D ref pink,-24
+183.5,188.5,D brown (dark),-24
+188.5,192.5,D ref pink,-24
+192.5,197.5,D sine 100 Hz,-24
+197.5,201.5,D ref pink,-24
+201.5,206.5,D sine 1 kHz,-24
+206.5,210.5,D ref pink,-24
+210.5,215.5,D sine 5 kHz,-24
+215.5,219.5,D ref pink,-24
+219.5,224.5,D noise -9dB/oct (dark),-24
+224.5,228.5,D ref pink,-24
+228.5,231.5,silence,
+231.5,235.5,E low pink,-70
+235.5,238.5,silence,
