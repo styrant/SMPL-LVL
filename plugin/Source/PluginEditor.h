@@ -68,7 +68,7 @@ private:
     float hue = 350.0f;
     std::unique_ptr<juce::PropertiesFile> prefs;
 
-    std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, cogBtn;
+    std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, cogBtn, matchBtn;
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
     std::unique_ptr<ui::GainMeter> gainMeter;
     std::unique_ptr<ui::Graph> graph;
@@ -84,7 +84,8 @@ private:
     void dragSlot (int id, float x);
     std::unique_ptr<ui::AdvancedPanel> advanced;
     std::unique_ptr<ui::ViewPopup> viewPopup;
-    std::unique_ptr<juce::ParameterAttachment> bypassAtt;
+    std::unique_ptr<juce::ParameterAttachment> bypassAtt, matchAtt;
+    bool matched = false;
     bool bypassed = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlEditor)

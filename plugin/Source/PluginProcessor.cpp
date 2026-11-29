@@ -31,6 +31,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
                                       A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::compAuto, 1 }, "Comp Auto Gain", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
 }
 
@@ -47,7 +48,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
             apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic),
             apvts.getRawParameterValue (ids::comp), apvts.getRawParameterValue (ids::compAuto),
-            apvts.getRawParameterValue (ids::bypass) };
+            apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass) };
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -85,6 +86,7 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.compDb = raw.comp->load();
     p.compAutoGain = raw.compAuto->load() > 0.5f;
     p.bypass = raw.bypass->load() > 0.5f;
+    p.matchedBypass = raw.matchBypass->load() > 0.5f;
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples(), p);
 }

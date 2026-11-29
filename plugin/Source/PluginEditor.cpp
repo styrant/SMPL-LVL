@@ -456,7 +456,7 @@ public:
 class IconButton final : public Component, Themed
 {
 public:
-    enum Kind { power, palette, cog };
+    enum Kind { power, palette, cog, match };
     IconButton (SmplLvlEditor& e, Kind k) : Themed (e), kind (k) { setMouseCursor (MouseCursor::PointingHandCursor); }
     std::function<void()> onClick;
     bool on = false, accentWhenOn = false;
@@ -478,6 +478,11 @@ public:
             p.addCentredArc (c.x, c.y, 5.5f, 5.5f, 0, 0.75f, MathConstants<float>::twoPi - 0.75f, true);
             p.startNewSubPath (c.x, c.y - 7); p.lineTo (c.x, c.y - 1);
             g.strokePath (p, st);
+        }
+        else if (kind == match)   // gain-matched A/B bypass
+        {
+            g.setFont (uiFont (9.5f, true));
+            g.drawText ("A/B", r, Justification::centred);
         }
         else if (kind == palette)
         {
@@ -950,6 +955,8 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     bypassBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::power);
     cogBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::cog);
     bypassBtn->accentWhenOn = true;
+    matchBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::match);
+    matchBtn->accentWhenOn = true;
 
     inMeter = std::make_unique<ui::TrimMeter> (*this, *s.getParameter (ids::inGain), "IN", true);
     outMeter = std::make_unique<ui::TrimMeter> (*this, *s.getParameter (ids::outGain), "OUT", false);
@@ -997,7 +1004,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
     viewPopup = std::make_unique<ui::ViewPopup> (*this);
 
-    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(),
+    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), matchBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(),
                                                             gainMeter.get(), graph.get() })
         content.addAndMakeVisible (c);
     for (auto& sl : slots) content.addAndMakeVisible (*sl);
@@ -1017,6 +1024,10 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                                                        [this] (float v) { bypassed = v > 0.5f; bypassBtn->on = bypassed; bypassBtn->repaint(); }, nullptr);
     bypassAtt->sendInitialUpdate();
     bypassBtn->onClick = [this] { bypassAtt->setValueAsCompleteGesture (bypassed ? 0.0f : 1.0f); };
+    matchAtt = std::make_unique<ParameterAttachment> (*s.getParameter (ids::matchBypass),
+                                                      [this] (float v) { matched = v > 0.5f; matchBtn->on = matched; matchBtn->repaint(); }, nullptr);
+    matchAtt->sendInitialUpdate();
+    matchBtn->onClick = [this] { matchAtt->setValueAsCompleteGesture (matched ? 0.0f : 1.0f); };
     cogBtn->onClick = [this] { advanced->setVisible (! advanced->isVisible()); cogBtn->on = advanced->isVisible(); layoutSize(); };
     viewBtn->onClick = [this] { viewPopup->setVisible (! viewPopup->isVisible()); viewBtn->on = viewPopup->isVisible(); viewPopup->toFront (false); repaint(); };
 
@@ -1109,6 +1120,7 @@ void SmplLvlEditor::layoutContent()
     const int pad = 26, W = content.getWidth(), H = content.getHeight();
     viewBtn->setBounds (pad, 24, 28, 28);
     bypassBtn->setBounds (W - pad - 28, 24, 28, 28);
+    matchBtn->setBounds (W - pad - 28 - 36, 24, 28, 28);
     viewPopup->setBounds (pad, 58, 230, 94);
 
     // meters + graph

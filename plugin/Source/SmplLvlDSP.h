@@ -107,6 +107,7 @@ struct Params
     float compDb = 0;           // one-knob compressor amount (dB of drive into the curve); 0 = off
     bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
     bool  bypass = false;
+    bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
 };
 
 class Engine
@@ -134,6 +135,8 @@ public:
         det[0].highShelf (sr, 1500, 4, .707);
         det[1].highPass (sr, 38, .5);
         gdet[0] = det[0]; gdet[1] = det[1];
+        for (int c = 0; c < kMaxCh; ++c) { kDry[c][0] = kWet[c][0] = det[0]; kDry[c][1] = kWet[c][1] = det[1]; }
+        luA = std::exp (-1.0 / (kLufsWindowS * sr));
         detAlpha = std::exp (-1.0 / (0.05 * sr));
         cal = 0;
         cal = -18.0 - measurePink() + kCalFit;
@@ -147,6 +150,9 @@ public:
         for (auto& b : det) b.reset();
         ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
         cEf = cEs = 0; cGr = 0; cNet = 0; learnT = 0; fade = 1; orderInit = false;
+        luDry = luWet = 0; matchDb = 0; mb = 0;
+        for (auto& c : kDry) for (auto& b : c) b.reset();
+        for (auto& c : kWet) for (auto& b : c) b.reset();
         for (auto& b : gdet) b.reset();
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
@@ -190,6 +196,7 @@ public:
         if (! compOn) { cEf = cEs = 0; cGr = 0; cNet = 0; }
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
+        const double mbStep = 1.0 / (0.02 * sr), matchA = 1 - std::exp (-1.0 / (0.3 * sr));   // 20 ms A/B crossfade
 
         int done = 0;
         while (done < n)
@@ -202,9 +209,9 @@ public:
                 if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; order = p.order; } }
                 else fade = std::min (1.0, fade + fadeStep);
 
-                double x[kMaxCh];
+                double x[kMaxCh], dry[kMaxCh];
                 double mIn = 0;
-                for (int c = 0; c < numCh; ++c) { x[c] = ch[c][s] * inG; mIn += x[c] * x[c]; }
+                for (int c = 0; c < numCh; ++c) { dry[c] = ch[c][s]; x[c] = dry[c] * inG; mIn += x[c] * x[c]; }
                 inMs = meterA * inMs + (1 - meterA) * (mIn / numCh);
 
                 for (int id : order)
@@ -220,10 +227,27 @@ public:
                     }
                 }
 
+                // loudness of dry input and processed output (K-weighted, ~3 s window, as in short-term LUFS)
+                double pd = 0, pw = 0;
+                for (int c = 0; c < numCh; ++c)
+                {
+                    x[c] *= outG * fade;
+                    const double kd = kDry[c][1].run (kDry[c][0].run (dry[c]));
+                    const double kw = kWet[c][1].run (kWet[c][0].run (x[c]));
+                    pd += kd * kd; pw += kw * kw;
+                }
+                luDry = luA * luDry + (1 - luA) * pd;
+                luWet = luA * luWet + (1 - luA) * pw;
+                const double lDry = 10 * std::log10 (luDry + 1e-20) - 0.691, lWet = 10 * std::log10 (luWet + 1e-20) - 0.691;
+                if (lDry > kLufsGate && lWet > kLufsGate)   // only track while there is real signal
+                    matchDb += (std::clamp (lWet - lDry, -24.0, 24.0) - matchDb) * matchA;
+                mb = p.matchedBypass ? std::min (1.0, mb + mbStep) : std::max (0.0, mb - mbStep);
+                const double mg = std::pow (10.0, matchDb / 20);
+
                 double mOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
-                    const double v = x[c] * outG * fade;
+                    const double v = mb > 0 ? x[c] * (1 - mb) + dry[c] * mg * mb : x[c];
                     mOut += v * v;
                     ch[c][s] = (float) v;
                 }
@@ -256,6 +280,11 @@ private:
     std::array<int, 5> order { 0, 1, 2, 3, 4 };
     bool orderInit = false;
     double fade = 1.0;
+
+    // gain-matched bypass: loudness of dry and processed signal
+    static constexpr double kLufsWindowS = 1.5, kLufsGate = -60.0;
+    Biquad kDry[kMaxCh][2], kWet[kMaxCh][2];
+    double luA = 0, luDry = 0, luWet = 0, matchDb = 0, mb = 0;
 
     // leveller: K-weighting-style RMS detector (also used, as a copy, by the gate)
     Biquad det[2];
