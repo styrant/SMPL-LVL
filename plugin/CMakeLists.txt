@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SMPL_VOX VERSION 0.5.0)
+project(SMPL_VOX VERSION 0.5.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +46,9 @@ target_sources(SMPL_VOX PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
+set(SMPL_BUILD "0" CACHE STRING "CI build number (0 = local build); used by the update check")
 target_compile_definitions(SMPL_VOX PUBLIC
+    SMPL_BUILD=${SMPL_BUILD}
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0

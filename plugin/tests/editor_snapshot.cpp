@@ -1,3 +1,4 @@
+#include <functional>
 // Renders the editor with real audio flowing through the processor and saves PNG snapshots.
 // usage: editor_snapshot in.f32 out_prefix [hoverModuleId]
 #include "../Source/PluginProcessor.h"
@@ -41,6 +42,18 @@ int main (int argc, char** argv)
         out.deleteFile(); juce::FileOutputStream os (out); juce::PNGImageFormat().writeImageToStream (img, os);
     };
     snap (juce::String (argv[2]) + "_main.png");
+    // the theme popup (hidden child sized 230 x 158): show it for a second snapshot
+    std::function<void (juce::Component&)> openPopup = [&] (juce::Component& c)
+    {
+        for (auto* k : c.getChildren())
+        {
+            if (! k->isVisible() && k->getWidth() == 230 && k->getHeight() == 158) { k->setVisible (true); k->toFront (false); }
+            openPopup (*k);
+        }
+    };
+    openPopup (*ed);
+    feed (200);
+    snap (juce::String (argv[2]) + "_popup.png");
     std::printf ("latency %d samples\n", proc.getLatencySamples());
     return 0;
 }

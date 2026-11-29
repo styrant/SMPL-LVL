@@ -1124,10 +1124,65 @@ private:
 };
 
 // ---------------------------------------------------------------- view settings popup (theme + accent hue)
+// Manual update check against the repo's rolling "latest" pre-release (only runs when asked; never blocks audio or UI)
+#ifndef SMPL_BUILD
+ #define SMPL_BUILD 0
+#endif
+class UpdateCheck final : private Thread
+{
+public:
+    enum State { idle, checking, upToDate, available, failed };
+    std::function<void()> onChange;
+    UpdateCheck() : Thread ("SMPL VOX update check") {}
+    ~UpdateCheck() override { stopThread (8000); }
+
+    void start() { if (state == checking) return; state = checking; notify(); startThread(); }
+    State getState() const { return state; }
+    String latestVersion() const { return latest; }
+    static String installedVersion() { return String (JucePlugin_VersionString) + (SMPL_BUILD > 0 ? "-pre." + String (SMPL_BUILD) : String (" (local build)")); }
+    static void openReleasePage() { URL ("https://github.com/styrant/SMPL-LVL/releases/tag/latest").launchInDefaultBrowser(); }
+
+private:
+    // "0.5.0-pre.16" -> { 0, 5, 0, 16 }
+    static std::array<int, 4> parse (const String& v)
+    {
+        std::array<int, 4> out {};
+        StringArray p; p.addTokens (v.upToFirstOccurrenceOf ("-", false, false), ".", "");
+        for (int i = 0; i < 3 && i < p.size(); ++i) out[(size_t) i] = p[i].getIntValue();
+        out[3] = v.fromLastOccurrenceOf (".", false, false).getIntValue() * (v.contains ("-pre.") ? 1 : 0);
+        return out;
+    }
+    void run() override
+    {
+        State result = failed;
+        auto opts = URL::InputStreamOptions (URL::ParameterHandling::inAddress)
+                        .withConnectionTimeoutMs (6000)
+                        .withExtraHeaders ("User-Agent: SMPL-VOX-update-check\r\nAccept: application/vnd.github+json");
+        if (auto in = URL ("https://api.github.com/repos/styrant/SMPL-LVL/releases/tags/latest").createInputStream (opts))
+        {
+            const auto json = JSON::parse (in->readEntireStreamAsString());
+            // release name: "SMPL VOX 0.5.0-pre.16 (pre-release)"
+            const auto v = json["name"].toString().fromFirstOccurrenceOf ("SMPL VOX ", false, false).upToFirstOccurrenceOf (" ", false, false).trim();
+            if (v.isNotEmpty() && ! threadShouldExit())
+            {
+                latest = v;
+                auto mine = parse (String (JucePlugin_VersionString) + "-pre." + String (SMPL_BUILD));
+                result = parse (v) > mine ? available : upToDate;
+            }
+        }
+        state = result;
+        notify();
+    }
+    void notify() { MessageManager::callAsync ([this, alive = std::weak_ptr<int> (token)] { if (! alive.expired() && onChange) onChange(); }); }
+    std::atomic<State> state { idle };
+    String latest;
+    std::shared_ptr<int> token = std::make_shared<int> (0);
+};
+
 class ViewPopup final : public Component, Themed
 {
 public:
-    explicit ViewPopup (SmplLvlEditor& e) : Themed (e) {}
+    explicit ViewPopup (SmplLvlEditor& e) : Themed (e) { upd.onChange = [this] { repaint(); }; }
 
     void paint (Graphics& g) override
     {
@@ -1170,10 +1225,39 @@ public:
         g.fillEllipse (x - 8, hb.getCentreY() - 8, 16, 16);
         g.setColour (th().ink);
         g.drawEllipse (x - 8, hb.getCentreY() - 8, 16, 16, 2);
+
+        // updates
+        g.setColour (th().edge);
+        g.fillRect (12.0f, 94.0f, (float) getWidth() - 24, 1.0f);
+        g.setColour (th().dim);
+        g.setFont (uiFont (11.0f));
+        g.drawText ("Version " + UpdateCheck::installedVersion(), Rectangle<float> (12, 102, (float) getWidth() - 24, 16), Justification::centredLeft);
+        const auto b = updRect();
+        const auto st = upd.getState();
+        const bool hot = st == UpdateCheck::available;
+        g.setColour (hot ? th().acc : th().seg);
+        g.fillRoundedRectangle (b, 5);
+        g.setColour (hot ? th().acc : th().edge);
+        g.drawRoundedRectangle (b, 5, 1);
+        g.setColour (hot ? th().onAcc : st == UpdateCheck::failed ? th().warn : th().ink);
+        g.setFont (uiFont (10.0f, true));
+        const String t = st == UpdateCheck::checking ? "CHECKING..."
+                       : st == UpdateCheck::upToDate ? "UP TO DATE  (CHECK AGAIN)"
+                       : st == UpdateCheck::available ? "DOWNLOAD " + upd.latestVersion()
+                       : st == UpdateCheck::failed ? "COULDN'T REACH GITHUB  (RETRY)"
+                       : "CHECK FOR UPDATES";
+        g.drawText (t, b, Justification::centred);
     }
 
     void mouseDown (const MouseEvent& e) override
     {
+        if (updRect().contains (e.position))
+        {
+            if (upd.getState() == UpdateCheck::available) UpdateCheck::openReleasePage();
+            else upd.start();
+            repaint();
+            return;
+        }
         const auto seg = segRect();
         if (seg.contains (e.position)) { ed.setView (e.position.x > seg.getCentreX(), ed.getHue()); return; }
         draggingHue = hueRect().expanded (0, 8).contains (e.position);
@@ -1190,7 +1274,9 @@ public:
 private:
     Rectangle<float> segRect() const { return { (float) getWidth() - 12 - 100, 12, 100, 20 }; }
     Rectangle<float> hueRect() const { return { 14, 68, (float) getWidth() - 28, 10 }; }
+    Rectangle<float> updRect() const { return { 12, 124, (float) getWidth() - 24, 22 }; }
     bool draggingHue = false;
+    UpdateCheck upd;
 };
 
 } // namespace ui
@@ -1468,7 +1554,7 @@ void SmplLvlEditor::layoutContent()
     matchBtn->setBounds (W - kPad - 28 - 36, 20, 28, 28);
     deltaBtn->setBounds (W - kPad - 28 - 72, 20, 28, 28);
     cogBtn->setBounds (W - kPad - 28 - 108, 20, 28, 28);
-    viewPopup->setBounds (kPad, 54, 230, 94);
+    viewPopup->setBounds (kPad, 54, 230, 158);
 
     inMeter->setBounds (kPad, 58, 28, 160);
     outMeter->setBounds (W - kPad - 28, 58, 28, 160);
