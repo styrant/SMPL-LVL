@@ -2,8 +2,11 @@ name: Build plugin (Windows)
 
 on:
   push:
-    paths: ["plugin/**", ".github/workflows/build.yml"]
+    paths: ["plugin/**", "installer/**", ".github/workflows/build.yml"]
   workflow_dispatch:
+
+permissions:
+  contents: write   # publish the rolling "latest" pre-release
 
 jobs:
   windows:
@@ -47,6 +50,42 @@ jobs:
         with:
           name: SMPL-VOX-Windows-VST3
           path: build/SMPL_VOX_artefacts/Release/VST3
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path plugin/CMakeLists.txt -Pattern 'project\(SMPL_VOX VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
+          $ver = "$ver-pre.${{ github.run_number }}"
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DAppVersion=$ver" "/DSourceDir=$pwd\build\SMPL_VOX_artefacts\Release\VST3" installer\smpl_vox.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "build\SMPL_VOX_artefacts\Release\VST3\SMPL VOX.vst3" -DestinationPath "installer\output\SMPL-VOX-$ver-Windows-VST3.zip"
+          Get-ChildItem installer\output
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMPL-VOX-Windows-Installer
+          path: installer/output/*.exe
+
+      - name: Publish rolling "latest" pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag -y || true
+          git push origin :refs/tags/latest 2>/dev/null || true
+          gh release create latest installer/output/*.exe installer/output/*.zip \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "SMPL VOX $VERSION (pre-release)" \
+            --notes "Automatic pre-release build of SMPL VOX $VERSION from branch ${GITHUB_REF_NAME} (commit ${GITHUB_SHA::7}).
+
+          **Install:** run \`SMPL-VOX-$VERSION-Windows-Setup.exe\`. It installs \`SMPL VOX.vst3\` to \`C:\\Program Files\\Common Files\\VST3\` (and removes the old \`SMPL-LVL.vst3\` if present). Then rescan plugins in your DAW.
+          **Manual install:** unzip \`SMPL-VOX-$VERSION-Windows-VST3.zip\` into that folder.
+
+          The installer is not code-signed yet, so Windows SmartScreen may warn: choose *More info* > *Run anyway*."
 
       - name: Upload pluginval log
         if: always()
