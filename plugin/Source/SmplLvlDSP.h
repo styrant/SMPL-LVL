@@ -11,6 +11,8 @@
 //   - amount scales the gain in dB; amount 0 = leveller off
 #pragma once
 
+#include "SmplDeEss.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -89,7 +91,9 @@ struct PinkGen   // Paul Kellett's refined pink filter
     }
 };
 
-enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kNumModules = 5 };
+enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kNumModules = 6 };
+using Order = std::array<int, kNumModules>;
+constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kShape, kDeEss, kComp };
 
 struct Params
 {
@@ -97,7 +101,10 @@ struct Params
     float amount = 0.5f;        // 0..1 leveller
     float gateDb = -80;         // <= -80 = off
     float lowCutHz = 0;         // 0 = off
-    std::array<int, 5> order { 0, 1, 2, 3, 4 };   // module ids in signal order (see Module)
+    Order order = kDefaultOrder;   // module ids in signal order (see Module)
+    float deessAmount = 0;        // smart mode, 0..1
+    float deessThreshDb = -35;    // manual mode
+    bool  deessSmart = true;
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
     float targetDb = -18;
@@ -123,7 +130,7 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 };
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
         std::array<std::atomic<float>, kMaxBands> band {};
@@ -142,6 +149,8 @@ public:
         cal = 0;
         cal = -18.0 - measurePink() + kCalFit;
         initShaper();
+        deess.prepare (sr);
+        for (auto& d : dryDly) d.assign ((size_t) deess.latency() + 1, 0.0);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
@@ -155,6 +164,9 @@ public:
         for (auto& c : kDry) for (auto& b : c) b.reset();
         for (auto& c : kWet) for (auto& b : c) b.reset();
         for (auto& b : gdet) b.reset();
+        deess.reset();
+        for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
+        dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
@@ -179,8 +191,9 @@ public:
         {
             for (int s = 0; s < n; ++s)
             {
-                double m = 0;
-                for (int c = 0; c < numCh; ++c) { const double v = ch[c][s] * inG; m += v * v; ch[c][s] = (float) (v * outG); }
+                double m = 0, d[kMaxCh];
+                delayDry (ch, numCh, s, d);
+                for (int c = 0; c < numCh; ++c) { const double v = d[c] * inG; m += v * v; ch[c][s] = (float) (v * outG); }
                 m /= numCh;
                 inMs = meterA * inMs + (1 - meterA) * m;
                 outMs = meterA * outMs + (1 - meterA) * m * outG * outG;
@@ -212,7 +225,8 @@ public:
 
                 double x[kMaxCh], dry[kMaxCh];
                 double mIn = 0;
-                for (int c = 0; c < numCh; ++c) { dry[c] = ch[c][s]; x[c] = dry[c] * inG; mIn += x[c] * x[c]; }
+                for (int c = 0; c < numCh; ++c) { x[c] = ch[c][s] * inG; mIn += x[c] * x[c]; }
+                delayDry (ch, numCh, s, dry);   // dry path aligned with the processed (latency-delayed) path
                 inMs = meterA * inMs + (1 - meterA) * (mIn / numCh);
 
                 for (int id : order)
@@ -223,6 +237,7 @@ public:
                         case kGate:   gateModule (x, numCh, p); break;
                         case kLevel:  levelModule (x, numCh, p); break;
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
+                        case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessSmart); break;
                         case kComp:   if (compOn) { const double cg = compressor (x, numCh, p); for (int c = 0; c < numCh; ++c) x[c] *= cg; } break;
                         default: break;
                     }
@@ -263,7 +278,16 @@ public:
         publish (shOn);
     }
 
-    static bool validOrder (const std::array<int, 5>& o)
+    // ring buffer delaying the dry signal by the plugin latency
+    inline void delayDry (float* const* ch, int numCh, int s, double* out)
+    {
+        const int L = (int) dryDly[0].size();
+        const int rd = (dryPos + 1) % L;
+        for (int c = 0; c < numCh; ++c) { dryDly[c][(size_t) dryPos] = ch[c][s]; out[c] = dryDly[c][(size_t) rd]; }
+        dryPos = rd;
+    }
+
+    static bool validOrder (const Order& o)
     {
         int seen = 0;
         for (int id : o) { if (id < 0 || id >= kNumModules || (seen & (1 << id))) return false; seen |= 1 << id; }
@@ -271,6 +295,7 @@ public:
     }
 
     double calibration() const { return cal; }
+    int latency() const { return deess.latency(); }
 
 private:
     static constexpr int kSub = 32;
@@ -278,7 +303,10 @@ private:
     static constexpr double kGateHystDb = 3.0, kGateHoldS = 0.05, kGateOpenDbPerSec = 2500.0;
 
     double sr = 48000;
-    std::array<int, 5> order { 0, 1, 2, 3, 4 };
+    Order order = kDefaultOrder;
+    DeEsser deess;
+    std::vector<double> dryDly[kMaxCh];   // delays the dry/bypass path by the de-esser latency
+    int dryPos = 0;
     bool orderInit = false;
     double fade = 1.0;
 
@@ -434,6 +462,7 @@ private:
     {
         tele.compGr = (float) cGr;
         tele.compGain = (float) cNet;
+        tele.deessGr = (float) deess.reductionDb();
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
         tele.detDb = (float) lastL;

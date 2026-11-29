@@ -35,6 +35,10 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     p.push_back (std::make_unique<P> (ParameterID { ids::comp, 1 }, "Comp", NormalisableRange<float> (0, 40, 0.1f), 0.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::compAuto, 1 }, "Comp Auto Gain", true));
+    p.push_back (std::make_unique<P> (ParameterID { ids::deess, 1 }, "De-Ess", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<P> (ParameterID { ids::deessThresh, 1 }, "De-Ess Threshold", NormalisableRange<float> (-60, 0, 0.1f), -35.0f,
+                                      A().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::deessSmart, 1 }, "De-Ess Smart", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -53,12 +57,14 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
             apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic), apvts.getRawParameterValue (ids::shapeLo), apvts.getRawParameterValue (ids::shapeHi),
             apvts.getRawParameterValue (ids::comp), apvts.getRawParameterValue (ids::compAuto),
+            apvts.getRawParameterValue (ids::deess), apvts.getRawParameterValue (ids::deessThresh), apvts.getRawParameterValue (ids::deessSmart),
             apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass) };
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate);
+    setLatencySamples (engine.latency());
 }
 
 bool SmplLvlProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -69,7 +75,10 @@ bool SmplLvlProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return layouts.getMainInputChannelSet() == out;
 }
 
-void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
+void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&) { run (buffer, false); }
+void SmplLvlProcessor::processBlockBypassed (AudioBuffer<float>& buffer, MidiBuffer&) { run (buffer, true); }
+
+void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
 {
     ScopedNoDenormals noDenormals;
     for (auto i = getTotalNumInputChannels(); i < getTotalNumOutputChannels(); ++i)
@@ -92,7 +101,10 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.shapeHiHz = raw.shapeHi->load();
     p.compDb = raw.comp->load();
     p.compAutoGain = raw.compAuto->load() > 0.5f;
-    p.bypass = raw.bypass->load() > 0.5f;
+    p.bypass = forceBypass || raw.bypass->load() > 0.5f;
+    p.deessAmount = raw.deess->load() / 100.0f;
+    p.deessThreshDb = raw.deessThresh->load();
+    p.deessSmart = raw.deessSmart->load() > 0.5f;
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples(), p);
@@ -114,9 +126,9 @@ void SmplLvlProcessor::setStateInformation (const void* data, int sizeInBytes)
         }
 }
 
-std::array<int, 5> SmplLvlProcessor::getOrder() const { return unpack (orderPacked.load()); }
+smpl::Order SmplLvlProcessor::getOrder() const { return unpack (orderPacked.load()); }
 
-void SmplLvlProcessor::setOrder (const std::array<int, 5>& o)
+void SmplLvlProcessor::setOrder (const smpl::Order& o)
 {
     if (! smpl::Engine::validOrder (o)) return;
     orderPacked = pack (o);
@@ -127,9 +139,10 @@ void SmplLvlProcessor::setOrder (const std::array<int, 5>& o)
 
 void SmplLvlProcessor::loadOrderFromState()
 {
-    auto t = StringArray::fromTokens (apvts.state.getProperty ("order", "0,1,2,3,4").toString(), ",", "");
-    std::array<int, 5> o { 0, 1, 2, 3, 4 };
-    if (t.size() == 5) for (int k = 0; k < 5; ++k) o[(size_t) k] = t[k].getIntValue();
+    auto t = StringArray::fromTokens (apvts.state.getProperty ("order", "").toString(), ",", "");
+    if (t.size() == 5) t.insert (jmax (0, t.indexOf ("4")), "5");   // sessions from before the de-esser: put it before COMP
+    smpl::Order o = smpl::kDefaultOrder;
+    if (t.size() == smpl::kNumModules) for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = t[k].getIntValue();
     if (smpl::Engine::validOrder (o)) orderPacked = pack (o);
 }
 

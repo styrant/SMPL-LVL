@@ -936,7 +936,7 @@ private:
 // ================================================================ editor
 static constexpr int kW = 760, kH = 528, kAdvH = 132;
 static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
-static constexpr int kSlotX = 30, kSlotW = 140, kSlotY = 330, kSlotH = 182;   // five equal chain slots
+static constexpr int kSlotX = 30, kSlotW = 116, kSlotY = 330, kSlotH = 182;   // six equal chain slots
 
 SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
@@ -987,7 +987,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     toneSel->onFg = { Colours::white, Colour (0xff3a0d1c), Colour (0xff1b1d22), Colours::white };
 
     // chain slots: each module lives in a slot that can be dragged by its grip
-    for (int id = 0; id < 5; ++id)
+    for (int id = 0; id < smpl::kNumModules; ++id)
     {
         auto sl = std::make_unique<ui::Slot> (*this);
         sl->onDragStart = [this, id] { dragId = id; };
@@ -1002,9 +1002,23 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     auto& sL = *slots[smpl::kLevel]; sL.addAndMakeVisible (*level);
     sL.layout = [this] (Rectangle<int> r) { level->setBounds (r.withTrimmedTop (16).withHeight (114)); };
     auto& sS = *slots[smpl::kShape]; sS.addAndMakeVisible (*shape); sS.addAndMakeVisible (*toneSel);
-    sS.layout = [this] (Rectangle<int> r) { shape->setBounds (r.withTrimmedTop (16).withHeight (114)); toneSel->setBounds (r.getCentreX() - 58, 136, 116, 20); };
+    sS.layout = [this] (Rectangle<int> r) { shape->setBounds (r.withTrimmedTop (16).withHeight (114)); toneSel->setBounds (r.getCentreX() - 54, 136, 108, 20); };
     auto& sC = *slots[smpl::kComp]; sC.addAndMakeVisible (*comp); sC.addAndMakeVisible (*compAuto);
     sC.layout = [this] (Rectangle<int> r) { comp->setBounds (r.withTrimmedTop (16).withHeight (114)); compAuto->setBounds (r.getCentreX() - 35, 136, 70, 20); };
+    // de-esser: SMART (spectral, amount) or MANUAL (classic wideband, threshold)
+    deessAmt = std::make_unique<Knob> (*this, *s.getParameter (ids::deess), "De-Ess", false,
+                                       [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
+    auto* dtp = s.getParameter (ids::deessThresh);
+    deessThr = std::make_unique<Knob> (*this, *dtp, "De-Ess", false, [dtp] (float v) { return String (roundToInt (dtp->convertFrom0to1 (v))) + " dB"; });
+    deessAmt->ledOn = deessThr->ledOn = [this] { return proc.engine.tele.deessGr.load() > 1.0f; };
+    deessMode = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::deessSmart), "SMART", "MANUAL");
+    auto& sD = *slots[smpl::kDeEss]; sD.addAndMakeVisible (*deessAmt); sD.addChildComponent (*deessThr); sD.addAndMakeVisible (*deessMode);
+    sD.layout = [this] (Rectangle<int> r)
+    {
+        deessAmt->setBounds (r.withTrimmedTop (16).withHeight (114));
+        deessThr->setBounds (r.withTrimmedTop (16).withHeight (114));
+        deessMode->setBounds (r.getCentreX() - 35, 136, 70, 20);
+    };
     order = proc.getOrder();
 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
@@ -1117,7 +1131,7 @@ void SmplLvlEditor::paintContent (Graphics& g)
     g.drawText ("IN", Rectangle<float> (14, (float) kSlotY, 20, 12), Justification::centredLeft);
     g.drawText ("OUT", Rectangle<float> ((float) W - 40, (float) kSlotY, 26, 12), Justification::centredRight);
     g.setFont (ui::uiFont (13.0f));
-    for (int k = 1; k < 5; ++k)
+    for (int k = 1; k < smpl::kNumModules; ++k)
         g.drawText (">", Rectangle<float> ((float) (kSlotX + k * kSlotW) - 8, (float) kSlotY, 16, 14), Justification::centred);
 }
 
@@ -1147,7 +1161,7 @@ void SmplLvlEditor::layoutContent()
 
 void SmplLvlEditor::layoutSlots (bool animate)
 {
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < smpl::kNumModules; ++k)
     {
         const int id = order[(size_t) k];
         if (id == dragId) continue;
@@ -1161,15 +1175,15 @@ void SmplLvlEditor::layoutSlots (bool animate)
 void SmplLvlEditor::dragSlot (int id, float x)
 {
     // the dragged slot follows the pointer; the others slide to make room
-    const int k = jlimit (0, 4, (int) std::floor ((x - kSlotX) / kSlotW));
-    std::array<int, 5> o {};
+    const int k = jlimit (0, smpl::kNumModules - 1, (int) std::floor ((x - kSlotX) / kSlotW));
+    smpl::Order o {};
     int j = 0;
     for (int m : order) if (m != id) { if (j == k) o[(size_t) j++] = id; o[(size_t) j++] = m; }
-    if (j == 4) o[4] = id;
+    if (j == smpl::kNumModules - 1) o[(size_t) j] = id;
     if (o != order) { order = o; proc.setOrder (order); layoutSlots (true); content.repaint(); }
     auto& sl = *slots[(size_t) id];
     Desktop::getInstance().getAnimator().cancelAnimation (&sl, false);
-    sl.setBounds (jlimit (kSlotX - 20, kSlotX + 4 * kSlotW + 20, roundToInt (x) - kSlotW / 2), kSlotY, kSlotW, kSlotH);
+    sl.setBounds (jlimit (kSlotX - 20, kSlotX + (smpl::kNumModules - 1) * kSlotW + 20, roundToInt (x) - kSlotW / 2), kSlotY, kSlotW, kSlotH);
 }
 
 void SmplLvlEditor::timerCallback()
@@ -1191,7 +1205,9 @@ void SmplLvlEditor::timerCallback()
     for (int i = 0; i < graph->numBands; ++i) { graph->bands[(size_t) i] = t.band[(size_t) i]; graph->bandHz[(size_t) i] = t.bandHz[(size_t) i]; }
     advanced->gainDb = t.gainDb; advanced->inputDb = t.detDb;
 
-    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gainMeter.get(), graph.get(), gate.get(), comp.get() })
+    const bool smartDe = s.getRawParameterValue (ids::deessSmart)->load() > 0.5f;
+    if (deessAmt->isVisible() != smartDe) { deessAmt->setVisible (smartDe); deessThr->setVisible (! smartDe); }
+    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gainMeter.get(), graph.get(), gate.get(), comp.get(), deessAmt.get(), deessThr.get() })
         c->repaint();
     if (advanced->isVisible()) advanced->repaint();
 }

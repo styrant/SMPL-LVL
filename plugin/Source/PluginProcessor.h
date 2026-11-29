@@ -8,7 +8,7 @@ namespace ids
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
                           lowCut = "lowCut", shape = "shape", tone = "tone",
                           target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
-                          comp = "comp", compAuto = "compAuto", bypass = "bypass", matchBypass = "matchBypass";
+                          comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass";
 }
 
 class SmplLvlProcessor final : public juce::AudioProcessor
@@ -22,6 +22,7 @@ public:
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
 
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;   // keeps latency-aligned pass-through
     using AudioProcessor::processBlock;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -47,8 +48,8 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
     // Signal-chain order (module ids from smpl::Module). Saved with the session; read lock-free by the audio thread.
-    std::array<int, 5> getOrder() const;
-    void setOrder (const std::array<int, 5>& o);   // message thread
+    smpl::Order getOrder() const;
+    void setOrder (const smpl::Order& o);   // message thread
     smpl::Engine engine;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -58,16 +59,18 @@ public:
     static float lowCutNormFromHz (float hz) { return hz < 20.0f ? 0.0f : std::log (hz / 20.0f) / std::log (20.0f); }
 
 private:
+    void run (juce::AudioBuffer<float>&, bool forceBypass);
     struct Raw
     {
         std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
         std::atomic<float>* lowCut; std::atomic<float>* shape; std::atomic<float>* tone;
         std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
-        std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
+        std::atomic<float>* comp; std::atomic<float>* compAuto;
+        std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessSmart; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
     } raw {};
-    std::atomic<uint32_t> orderPacked { pack ({ 0, 1, 2, 3, 4 }) };
-    static uint32_t pack (const std::array<int, 5>& o) { uint32_t v = 0; for (int k = 0; k < 5; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }
-    static std::array<int, 5> unpack (uint32_t v) { std::array<int, 5> o {}; for (int k = 0; k < 5; ++k) o[(size_t) k] = (int) ((v >> (3 * k)) & 7); return o; }
+    std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };
+    static uint32_t pack (const smpl::Order& o) { uint32_t v = 0; for (int k = 0; k < smpl::kNumModules; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }
+    static smpl::Order unpack (uint32_t v) { smpl::Order o {}; for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = (int) ((v >> (3 * k)) & 7); return o; }
     void loadOrderFromState();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlProcessor)

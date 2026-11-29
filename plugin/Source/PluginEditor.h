@@ -74,11 +74,11 @@ private:
     std::unique_ptr<ui::Graph> graph;
     std::unique_ptr<ui::LowCutSlider> lowCut;
     std::unique_ptr<ui::GateFader> gate;
-    std::unique_ptr<ui::Knob> level, shape, comp;
+    std::unique_ptr<ui::Knob> level, shape, comp, deessAmt, deessThr;
     std::unique_ptr<ui::SegButtons> toneSel;
-    std::unique_ptr<ui::ToggleBtn> compAuto;
-    std::array<std::unique_ptr<ui::Slot>, 5> slots;   // indexed by smpl::Module id
-    std::array<int, 5> order { 0, 1, 2, 3, 4 };
+    std::unique_ptr<ui::ToggleBtn> compAuto, deessMode;
+    std::array<std::unique_ptr<ui::Slot>, smpl::kNumModules> slots;   // indexed by smpl::Module id
+    smpl::Order order = smpl::kDefaultOrder;
     int dragId = -1;
     void layoutSlots (bool animate);
     void dragSlot (int id, float x);
