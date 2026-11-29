@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMPL VOX Draft 3</title>
+<style>
+:root{--hue:350;--acc:hsl(var(--hue) 100% 65%);--on-acc:#fff;
+  --bg:#121316;--panel:#1b1d22;--edge:#2a2d34;--ink:#e8e9ec;--dim:#8a8f99;--ok:#4dd6a0;--warn:#ffc04d;--well:#0d0e11;
+  --ctl:#262931;--seg:#1f2127;--sub:#15171b;--knobA:#30333b;--knobB:#1a1c21;--mark:rgba(255,255,255,.6);--ledoff:#333;--grid:rgba(255,255,255,.06);--infill:rgba(255,255,255,.11);
+  --c-lowcut:#4fb3ff;--c-shape:#9887ef;--c-deess:#ffc04d;--c-eq:#4dd6a0}
+:root[data-theme="light"]{--acc:hsl(var(--hue) 85% 52%);
+  --bg:#e6e8ec;--panel:#f7f8fa;--edge:#d3d6dd;--ink:#1b1d22;--dim:#6b7080;--ok:#23a877;--warn:#d9961a;--well:#ffffff;
+  --ctl:#eceef2;--seg:#eceef2;--sub:#f0f1f4;--knobA:#ffffff;--knobB:#dde0e6;--mark:rgba(27,29,34,.55);--ledoff:#c9ccd3;--grid:rgba(0,0,0,.06);--infill:rgba(0,0,0,.08);
+  --c-lowcut:#1d8fe0;--c-shape:#6e5ad8;--c-deess:#d9961a;--c-eq:#1e9e6e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:24px 16px}
+.plug{position:relative;width:780px;background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px 16px 14px;user-select:none}
+.head{display:flex;align-items:center;gap:8px;height:30px;margin-bottom:12px}
+.head .t{flex:1;text-align:center;font-weight:700;font-size:20px;letter-spacing:.16em}.head .t b{color:var(--acc)}
+.icon{width:26px;height:26px;border-radius:50%;background:var(--ctl);border:1px solid var(--edge);display:grid;place-items:center;color:var(--dim);font:600 9px system-ui;flex:none;cursor:pointer}
+.icon svg{width:14px;height:14px}
+.icon.on{color:var(--ink);border-color:var(--dim)}.icon.acc{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+.well{background:var(--well);border:1px solid var(--edge);border-radius:8px}
+.top{display:flex;gap:10px}
+/* trim meters */
+.meter{position:relative;overflow:hidden;width:26px;cursor:ns-resize;touch-action:none}
+.meter .fill{position:absolute;left:0;right:0;bottom:28px;background:linear-gradient(to top,var(--ok),var(--warn) 85%,var(--acc))}
+.meter .tl{position:absolute;left:0;right:0;height:2px;background:var(--mark)}
+.meter .thumb{position:absolute;left:0;right:0;height:3px;background:var(--ink);margin-bottom:-1px}
+.meter .thumb::after{content:"";position:absolute;right:0;top:-5px;border:5px solid transparent;border-right-color:var(--ink)}
+.meter span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:8.5px;color:var(--dim);padding:2px 0 3px;background:var(--well);line-height:1.2}
+.meter span b{display:block;color:var(--ink);font-size:9px}
+#spec{display:block;width:100%;height:160px}
+.legend{display:flex;gap:14px;justify-content:center;margin:8px 0 2px;font-size:10px;color:var(--dim);letter-spacing:.08em}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+/* chain */
+.chain{position:relative;height:150px;margin-top:8px}
+.mod{position:absolute;top:0;width:92px;height:142px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:4px 2px 6px;border-radius:9px;border:1px solid transparent;transition:left .22s cubic-bezier(.2,.8,.2,1),background .15s,border-color .15s}
+.mod.hot{background:color-mix(in srgb,var(--ink) 4%,transparent);border-color:var(--edge)}
+.mod.dragging{transition:background .15s;z-index:5;opacity:.92}
+.grip{font-size:12px;color:var(--dim);letter-spacing:2px;line-height:14px;padding:0 8px;border-radius:4px;cursor:grab;touch-action:none}
+.grip:hover{background:var(--ctl);color:var(--ink)}.mod.dragging .grip{color:var(--acc);cursor:grabbing}
+.arrow{position:absolute;top:150px;font-size:11px;color:var(--dim);opacity:.6;transform:translateX(-50%);transition:left .22s}
+.chainlbl{position:absolute;top:150px;font-size:9px;letter-spacing:.14em;color:var(--dim);opacity:.7}
+.lbl{font-size:10px;color:var(--dim);letter-spacing:.14em;white-space:nowrap;display:flex;align-items:center;gap:5px}
+.chip{width:9px;height:9px;border-radius:2px}
+.led{width:7px;height:7px;border-radius:50%;background:var(--ledoff)}.led.on{background:var(--warn);box-shadow:0 0 5px var(--warn)}
+.knob{border-radius:50%;background:radial-gradient(circle at 50% 35%,var(--knobA),var(--knobB));border:1px solid var(--edge);position:relative;cursor:ns-resize;touch-action:none;flex:none}
+.knob svg{position:absolute;overflow:visible;pointer-events:none}
+.knob .v{position:absolute;inset:0;display:grid;place-items:center;font-weight:600;font-size:11.5px;pointer-events:none}
+.seg{display:flex;border:1px solid var(--edge);border-radius:6px;overflow:hidden;height:18px}
+.seg div{flex:1;display:grid;place-items:center;background:var(--seg);color:var(--dim);font:600 9px system-ui;cursor:pointer}
+.seg div.on{background:var(--acc);color:var(--on-acc)}
+.seg.tone div.on[data-v="0"]{background:#8a5a34;color:#fff}.seg.tone div.on[data-v="1"]{background:#ff8fb3;color:#3a0d1c}
+.seg.tone div.on[data-v="2"]{background:#f4f4f6;color:#1b1d22;box-shadow:inset 0 0 0 1px var(--edge)}.seg.tone div.on[data-v="3"]{background:#9887ef;color:#fff}
+.tog{height:18px;border-radius:6px;display:grid;place-items:center;font:600 9px system-ui;letter-spacing:.06em;background:var(--acc);color:var(--on-acc);padding:0 7px;cursor:pointer;border:1px solid var(--acc)}
+.tog.off{background:var(--seg);color:var(--dim);border-color:var(--edge)}
+.val{font-size:11.5px;font-weight:600;white-space:nowrap}
+.hsl{position:relative;height:18px;width:80px;cursor:ew-resize;touch-action:none}.hsl .tr{position:absolute;left:0;right:0;top:7px;height:5px;border-radius:3px;background:var(--edge)}
+.hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--c-lowcut)}
+.hsl .cp{position:absolute;top:0;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.hticks{position:relative;width:80px;height:12px;font-size:7.5px;color:var(--dim)}.hticks i{position:absolute;top:0;width:1px;height:3px;background:var(--dim)}.hticks b{position:absolute;top:3px;font-weight:400;transform:translateX(-50%)}
+.vsl{position:relative;width:24px;height:64px;cursor:ns-resize;touch-action:none}.vsl .tr{position:absolute;left:10px;width:5px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
+.vsl .fi{position:absolute;left:10px;width:5px;bottom:0;border-radius:3px;background:var(--acc)}
+.vsl .cp{position:absolute;left:0;width:24px;height:12px;margin-bottom:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.mm{display:flex;align-items:center;gap:6px}
+.mbar{width:6px;height:56px;border-radius:3px;background:var(--edge);position:relative;overflow:hidden}
+.mbar i{position:absolute;left:0;right:0}
+.mbar.ctr::after{content:"";position:absolute;left:-2px;right:-2px;top:50%;height:1px;background:var(--ink)}
+canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)}
+.eqk{display:flex;gap:3px}.eqk .kc{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:8px;color:var(--dim)}
+/* popups */
+.pop{display:none;position:absolute;left:16px;top:50px;z-index:20;background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:12px;width:220px;box-shadow:0 8px 24px rgba(0,0,0,.3);gap:10px}
+.pop.open{display:grid}.pop .row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--dim)}
+#hue{width:100%;-webkit-appearance:none;appearance:none;height:10px;border-radius:5px;background:linear-gradient(to right,hsl(0 100% 60%),hsl(60 100% 50%),hsl(120 100% 45%),hsl(180 100% 45%),hsl(240 100% 65%),hsl(300 100% 60%),hsl(360 100% 60%))}
+#hue::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--acc);border:2px solid var(--ink)}
+.adv{display:none;margin-top:10px;background:var(--sub);border:1px solid var(--edge);border-radius:10px;padding:12px 14px;gap:12px 18px;grid-template-columns:repeat(4,1fr)}
+.adv.open{display:grid}
+.adv .r{display:flex;justify-content:space-between;font-size:11.5px;color:var(--dim)}.adv b{color:var(--ink);font-variant-numeric:tabular-nums}
+.adv input[type=range]{width:100%;accent-color:var(--acc)}
+.adv h4{grid-column:1/-1;margin:2px 0 -4px;font-size:10px;letter-spacing:.14em;color:var(--dim);font-weight:600}
+.bypassed .chain,.bypassed #spec{opacity:.45}
+.note{max-width:780px;margin:14px 0 0;color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<div class="plug" id="plug">
+  <div class="head">
+    <div class="icon" id="viewBtn" title="View settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.4-1.1-.3-.3-.4-.6-.4-1.1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4.2-4-7.6-9-7.6z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.5" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/></svg></div>
+    <div class="t">SMPL <b>VOX</b></div>
+    <div class="icon" id="cogBtn" title="Advanced settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></div>
+    <div class="icon" id="abBtn" title="Gain-matched A/B">A/B</div>
+    <div class="icon" id="pwrBtn" title="Bypass"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 7.2a8 8 0 1 0 11.4 0"/></svg></div>
+  </div>
+  <div class="pop" id="viewPop">
+    <div class="row">Theme <div class="seg" id="themeSel" style="width:110px"><div data-v="dark" class="on">DARK</div><div data-v="light">LIGHT</div></div></div>
+    <div class="row">Accent hue</div><input id="hue" type="range" min="0" max="360" value="350">
+  </div>
+
+  <div class="top">
+    <div class="well meter" id="mIn" style="height:160px"><div class="fill"></div><div class="tl" style="bottom:72%"></div><div class="thumb"></div><span>IN<b>0.0</b></span></div>
+    <div class="well" style="flex:1;overflow:hidden"><canvas id="spec" width="1360" height="320"></canvas></div>
+    <div class="well meter" id="mOut" style="height:160px"><div class="fill"></div><div class="tl" style="bottom:72%"></div><div class="thumb"></div><span>OUT<b>0.0</b></span></div>
+  </div>
+  <div class="legend"><span><i style="background:var(--infill);height:8px"></i>input</span><span><i style="background:var(--ink)"></i>output</span>
+    <span><i style="background:var(--c-lowcut)"></i>LOW CUT</span><span><i style="background:var(--c-shape)"></i>SHAPE</span><span><i style="background:var(--c-deess)"></i>DE-ESS</span><span><i style="background:var(--c-eq)"></i>EQ</span></div>
+
+  <div class="chain" id="chain">
+    <div class="mod" id="m-lowcut" data-m="lowcut"><div class="grip">⠿</div><div class="val" id="lcVal" style="margin-top:12px">80 Hz</div>
+      <div class="hsl" id="lc"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="hticks" id="lcTicks"></div>
+      <div class="lbl"><span class="chip" style="background:var(--c-lowcut)"></span>LOW CUT</div></div>
+    <div class="mod" id="m-gate" data-m="gate"><div class="grip">⠿</div><div class="val" id="gVal">OFF</div>
+      <div class="mm"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mbar"><i id="gLev" style="bottom:0"></i></div></div>
+      <div class="lbl"><span class="led" id="gLed"></span>GATE</div></div>
+    <div class="mod" id="m-level" data-m="level"><div class="grip">⠿</div>
+      <div class="mm" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div></div>
+      <div class="lbl">LEVEL</div><div class="val" id="lvVal" style="font-size:10px;color:var(--dim)">+0.0 dB</div></div>
+    <div class="mod" id="m-shape" data-m="shape"><div class="grip">⠿</div><div class="knob" id="kShape" style="width:54px;height:54px;margin-top:6px"></div>
+      <div class="lbl"><span class="chip" style="background:var(--c-shape)"></span>SHAPE</div>
+      <div class="seg tone" id="toneSel" style="width:86px"><div data-v="0">BR</div><div data-v="1">PI</div><div data-v="2">WH</div><div data-v="3" class="on">VO</div></div></div>
+    <div class="mod" id="m-deess" data-m="deess"><div class="grip">⠿</div>
+      <div class="mm" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--c-deess)"></i></div></div>
+      <div class="lbl"><span class="chip" style="background:var(--c-deess)"></span>DE-ESS</div><div class="tog" id="deMode">SMART</div></div>
+    <div class="mod" id="m-comp" data-m="comp"><div class="grip">⠿</div>
+      <div class="mm" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog" id="cAuto">AUTO</div></div>
+    <div class="mod" id="m-eq" data-m="eq"><div class="grip">⠿</div>
+      <div class="eqk" style="margin-top:14px"><div class="kc"><div class="knob" id="kLo" style="width:26px;height:26px"></div>LOW</div><div class="kc"><div class="knob" id="kMid" style="width:26px;height:26px"></div>MID</div><div class="kc"><div class="knob" id="kHi" style="width:26px;height:26px"></div>HIGH</div></div>
+      <div class="val" id="eqVal" style="font-size:9.5px;color:var(--dim);height:12px"></div>
+      <div class="lbl"><span class="chip" style="background:var(--c-eq)"></span>EQ</div></div>
+    <div class="mod" id="m-sat" data-m="sat"><div class="grip">⠿</div>
+      <div class="mm" style="margin-top:6px"><div class="knob" id="kSat" style="width:54px;height:54px"></div><canvas class="sat" id="satV" width="60" height="60"></canvas></div>
+      <div class="lbl">SAT</div><div class="seg" id="satMode" style="width:88px"><div data-v="0" class="on">EVEN</div><div data-v="1">ODD</div><div data-v="2">CRUSH</div></div></div>
+  </div>
+  <div style="position:relative;height:14px" id="arrows"></div>
+
+  <div class="adv" id="adv">
+    <h4>DYNAMICS</h4>
+    <div><div class="r">Leveller gain <b id="aGain">0.0 dB</b></div><div class="r">Input <b id="aIn">-inf</b></div></div>
+    <div><div class="r">Target <b id="vT">-18 dB</b></div><input type="range" min="-30" max="-6" step=".5" value="-18" data-out="vT" data-u=" dB"></div>
+    <div><div class="r">Shape mode</div><div class="seg" id="shMode" style="margin-top:4px"><div class="on">STATIC</div><div>DYNAMIC</div></div></div>
+    <div><div class="r">Shape speed <b id="vS">400 ms</b></div><input type="range" min="100" max="2000" step="10" value="400" data-out="vS" data-u=" ms"></div>
+    <h4>SHAPE &amp; EQ</h4>
+    <div><div class="r">Shape range <b id="vR">±6 dB</b></div><input type="range" min="2" max="12" step=".5" value="6" data-out="vR" data-pre="±" data-u=" dB"></div>
+    <div><div class="r">Shape from <b id="vF">20 Hz</b></div><input type="range" min="20" max="2000" value="20" data-out="vF" data-u=" Hz"></div>
+    <div><div class="r">Shape to <b id="vTo">20000 Hz</b></div><input type="range" min="1000" max="20000" value="20000" data-out="vTo" data-u=" Hz"></div>
+    <div><div class="r">EQ low / mid / high <b>Hz</b></div><div style="display:flex;gap:4px;margin-top:4px">
+      <input type="number" value="120" style="width:33%;background:var(--well);color:var(--ink);border:1px solid var(--edge);border-radius:4px;font-size:11px;padding:2px 3px" id="fLo">
+      <input type="number" value="1500" style="width:33%;background:var(--well);color:var(--ink);border:1px solid var(--edge);border-radius:4px;font-size:11px;padding:2px 3px" id="fMid">
+      <input type="number" value="10000" style="width:33%;background:var(--well);color:var(--ink);border:1px solid var(--edge);border-radius:4px;font-size:11px;padding:2px 3px" id="fHi"></div></div>
+  </div>
+</div>
+<p class="note"><b>Draft 3: full layout D, 780 × 440</b> (574 with the cog panel open). Everything works: drag a module's grip ⠿ to reorder the chain; drag the IN/OUT meters to set gain (double-click resets); the palette button sets theme and hue; the cog opens the advanced panel; A/B and the power button toggle.<br>
+<b>Spectrum:</b> a real 8192-point FFT (5.9 Hz bins at 48 kHz, Hann window, 75 % overlap, light smoothing over time) of simulated vocal audio. Each pixel interpolates between bins on the log scale, and the display uses about 1/12-octave smoothing at the low end widening to 1/6 octave at the top, so the low end is smooth and the harmonics stay readable. Hover or adjust a module and the spectrum zooms to its range, highlighting its curve. In the plugin the same analysis would run only while the window is open.</p>
+
+<script>
+const $=id=>document.getElementById(id);
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const S={lc:Math.log(80/20)/Math.log(20),gate:0,level:.5,shape:.6,tone:3,deess:.4,deSmart:true,comp:.35,auto:true,lo:.5,mid:.6,hi:.58,sat:.25,satMode:0,
+  inG:0,outG:0,ab:false,byp:false,fLo:120,fMid:1500,fHi:10000};
+let focus=null,touch=null;
+
+// ---------- controls ----------
+function knob(el,key,{fmt=v=>Math.round(v*100)+'%',bip=false,dflt=0,focusKey}={}){const s=el.offsetWidth,c=s/2,r=c+3,sw=s<40?2.5:3.5;
+  el.innerHTML=`<svg width="${s}" height="${s}"><path class="bg" fill="none" stroke="var(--edge)" stroke-width="${sw}" stroke-linecap="round"/><path class="fg" fill="none" stroke="var(--acc)" stroke-width="${sw}" stroke-linecap="round"/></svg><div class="v" style="${s<40?'font-size:0':''}"></div>`;
+  const pol=a=>{const t=(a-90)*Math.PI/180;return[c+r*Math.cos(t),c+r*Math.sin(t)]};const arc=(a0,a1)=>{if(a1<a0)[a0,a1]=[a1,a0];const[x0,y0]=pol(a0),[x1,y1]=pol(a1);return`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`};
+  el.querySelector('.bg').setAttribute('d',arc(-135,135));const fg=el.querySelector('.fg'),v=el.querySelector('.v');
+  const upd=n=>{S[key]=Math.max(0,Math.min(1,n));const a0=bip?0:-135,a1=-135+270*S[key];fg.setAttribute('d',Math.abs(a1-a0)>.5?arc(a0,a1):'');v.textContent=fmt(S[key])};
+  let d=null;el.onpointerdown=e=>{d={y:e.clientY,v:S[key]};touch=focusKey;el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)upd(d.v+(d.y-e.clientY)/(e.shiftKey?600:200))};
+  el.onpointerup=()=>{d=null;touch=null};el.ondblclick=()=>upd(dflt);el.onwheel=e=>{e.preventDefault();upd(S[key]-Math.sign(e.deltaY)*.01)};upd(S[key]);return upd}
+const deFmt=v=>S.deSmart?(v<.01?'OFF':Math.round(v*100)+'%'):Math.round(-60+60*v)+' dB';
+knob($('kLevel'),'level',{dflt:.5,focusKey:'level'});knob($('kShape'),'shape',{fmt:v=>v<.01?'OFF':Math.round(v*100)+'%',focusKey:'shape'});
+const setDe=knob($('kDeess'),'deess',{fmt:deFmt,focusKey:'deess'});knob($('kComp'),'comp',{fmt:v=>v<.005?'OFF':Math.round(v*40)+'',focusKey:'comp'});
+const eqShow=()=>$('eqVal').textContent=[S.lo,S.mid,S.hi].map(v=>((v-.5)*24>0?'+':'')+((v-.5)*24).toFixed(0)).join(' / ');
+for(const [id,k] of [['kLo','lo'],['kMid','mid'],['kHi','hi']]){const u=knob($(id),k,{bip:true,dflt:.5,fmt:()=>'',focusKey:'eq'});$(id).addEventListener('pointermove',eqShow);$(id).addEventListener('dblclick',eqShow)}eqShow();
+knob($('kSat'),'sat',{fmt:v=>v<.01?'OFF':Math.round(v*100)+'%',focusKey:'sat'});
+function hslider(el,key,cb,{detents=[],hold=.05}={}){const cp=el.querySelector('.cp'),fi=el.querySelector('.fi');
+  const toVal=r=>{let off=0;for(const d of detents){const s0=d+off;if(r<s0)return r-off;if(r<=s0+hold)return d;off+=hold}return r-off};
+  const toRaw=v=>{let n=0;for(const d of detents){if(Math.abs(v-d)<1e-6)return v+n*hold+hold/2;if(d<v)n++}return v+n*hold};
+  const set=n=>{S[key]=Math.max(0,Math.min(1,n));cp.style.left=S[key]*100+'%';fi.style.width=S[key]*100+'%';cb()};
+  let d=null;el.onpointerdown=e=>{d={x:e.clientX,r:toRaw(S[key])};touch='lowcut';el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)set(toVal(d.r+(e.clientX-d.x)/(el.clientWidth*(e.shiftKey?4:1))))};
+  el.onpointerup=()=>{d=null;touch=null};el.ondblclick=()=>set(0);set(S[key])}
+const lcHz=()=>S.lc<.01?0:20*Math.pow(20,S.lc),lcDet=[40,60,80,100,120].map(f=>Math.log(f/20)/Math.log(20));
+lcDet.forEach((d,k)=>$('lcTicks').insertAdjacentHTML('beforeend',`<i style="left:${d*100}%"></i>`+((k==0||k==4)?`<b style="left:${d*100}%">${[40,60,80,100,120][k]}</b>`:'')));
+hslider($('lc'),'lc',()=>$('lcVal').textContent=S.lc<.01?'OFF':Math.round(lcHz())+' Hz',{detents:lcDet});
+function vslider(el,key,cb){const cp=el.querySelector('.cp'),fi=el.querySelector('.fi');const set=n=>{S[key]=Math.max(0,Math.min(1,n));cp.style.bottom=S[key]*100+'%';fi.style.height=S[key]*100+'%';cb()};
+  let d=null;el.onpointerdown=e=>{d={y:e.clientY,v:S[key]};touch='gate';el.setPointerCapture(e.pointerId)};el.onpointermove=e=>{if(d)set(d.v+(d.y-e.clientY)/(el.clientHeight*(e.shiftKey?4:1)))};
+  el.onpointerup=()=>{d=null;touch=null};el.ondblclick=()=>set(0);set(S[key])}
+vslider($('gt'),'gate',()=>$('gVal').textContent=S.gate<.01?'OFF':Math.round(-80+60*S.gate)+' dB');
+function seg(el,cb){el.querySelectorAll('div').forEach((b,i)=>b.onclick=()=>{el.querySelectorAll('div').forEach(x=>x.classList.toggle('on',x===b));cb(b.dataset.v!==undefined?b.dataset.v:i)})}
+seg($('toneSel'),v=>S.tone=+v);seg($('satMode'),v=>S.satMode=+v);seg($('shMode'),()=>{});
+function tog(el,key,on,off,cb){el.onclick=()=>{S[key]=!S[key];el.classList.toggle('off',!S[key]);el.textContent=S[key]?on:off;cb&&cb()}}
+tog($('deMode'),'deSmart','SMART','MANUAL',()=>setDe(S.deSmart?.4:25/60));tog($('cAuto'),'auto','AUTO','MANUAL');
+$('abBtn').onclick=()=>{S.ab=!S.ab;$('abBtn').classList.toggle('acc',S.ab)};
+$('pwrBtn').onclick=()=>{S.byp=!S.byp;$('pwrBtn').classList.toggle('acc',S.byp);$('plug').classList.toggle('bypassed',S.byp)};
+// trims on IN/OUT meters
+for(const [id,k] of [['mIn','inG'],['mOut','outG']]){const m=$(id);let d=null;
+  const set=v=>{S[k]=Math.round(Math.max(-24,Math.min(24,Math.abs(v)<.4?0:v))*10)/10;m.querySelector('.thumb').style.bottom=((S[k]+24)/48*(m.clientHeight-28)+28)+'px';m.querySelector('span b').textContent=(S[k]>0?'+':'')+S[k].toFixed(1)};
+  m.onpointerdown=e=>{d={y:e.clientY,v:S[k]};m.setPointerCapture(e.pointerId)};m.onpointermove=e=>{if(d)set(d.v+(d.y-e.clientY)/m.clientHeight*48)};m.onpointerup=()=>d=null;m.ondblclick=()=>set(0);set(0)}
+// view settings + cog
+$('viewBtn').onclick=e=>{e.stopPropagation();$('viewBtn').classList.toggle('on',$('viewPop').classList.toggle('open'))};
+document.addEventListener('click',e=>{if(!$('viewPop').contains(e.target)&&e.target!==$('viewBtn')){$('viewPop').classList.remove('open');$('viewBtn').classList.remove('on')}});
+seg($('themeSel'),v=>document.documentElement.dataset.theme=v);$('hue').oninput=e=>document.documentElement.style.setProperty('--hue',e.target.value);
+$('cogBtn').onclick=()=>$('cogBtn').classList.toggle('on',$('adv').classList.toggle('open'));
+document.querySelectorAll('.adv input[type=range]').forEach(r=>{const o=()=>$(r.dataset.out).textContent=(r.dataset.pre||'')+r.value+r.dataset.u;r.oninput=o;o()});
+for(const [id,k] of [['fLo','fLo'],['fMid','fMid'],['fHi','fHi']])$(id).oninput=e=>S[k]=Math.max(20,+e.target.value||S[k]);
+
+// ---------- chain: 8 equal slots, drag to reorder ----------
+let order=['lowcut','gate','level','shape','deess','comp','eq','sat'];
+const SW=93,X0=0;
+function layoutChain(dragId,dragX){
+  order.forEach((id,i)=>{const el=$('m-'+id);el.style.left=(id===dragId?dragX-SW/2:X0+i*SW)+'px'});
+  const ar=$('arrows');ar.innerHTML=`<span class="chainlbl" style="left:0;top:0">IN</span><span class="chainlbl" style="right:0;top:0">OUT</span>`;
+  for(let i=1;i<8;i++)ar.insertAdjacentHTML('beforeend',`<span class="arrow" style="left:${X0+i*SW}px;top:0">›</span>`)}
+layoutChain();
+document.querySelectorAll('.mod').forEach(m=>{const id=m.dataset.m,g=m.querySelector('.grip');let dr=null;
+  m.onpointerenter=()=>{focus=id;m.classList.add('hot')};m.onpointerleave=()=>{if(focus===id)focus=null;m.classList.remove('hot')};
+  g.onpointerdown=e=>{dr={r:$('chain').getBoundingClientRect()};m.classList.add('dragging');g.setPointerCapture(e.pointerId);e.preventDefault()};
+  g.onpointermove=e=>{if(!dr)return;const x=e.clientX-dr.r.left,k=Math.max(0,Math.min(7,Math.floor(x/SW)));const o=order.filter(q=>q!==id);o.splice(k,0,id);order=o;layoutChain(id,Math.max(30,Math.min(dr.r.width-30,x)))};
+  g.onpointerup=()=>{if(!dr)return;dr=null;m.classList.remove('dragging');layoutChain()}});
+
+// ---------- simulated vocal audio + 8192-point FFT ----------
+const SR=48000,N=8192,HOP=2048;
+const ring=new Float32Array(N);let wpos=0,t=0,ph=new Float64Array(48),f0=220,vib=0,rumPh=0,nz=0,envA=0,sibA=0,hpPrev=0;
+const win=new Float32Array(N).map((_,i)=>.5-.5*Math.cos(2*Math.PI*i/N));
+const re=new Float64Array(N),im=new Float64Array(N);
+const rev=new Uint32Array(N);{let bits=Math.log2(N);for(let i=0;i<N;i++){let r=0;for(let b=0;b<bits;b++)if(i&(1<<b))r|=1<<(bits-1-b);rev[i]=r}}
+const cosT=new Float64Array(N/2),sinT=new Float64Array(N/2);for(let i=0;i<N/2;i++){cosT[i]=Math.cos(2*Math.PI*i/N);sinT[i]=-Math.sin(2*Math.PI*i/N)}
+function fft(){for(let i=0;i<N;i++){const j=rev[i];if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+  for(let len=2;len<=N;len<<=1){const st=N/len;for(let i=0;i<N;i+=len)for(let j=0;j<len/2;j++){const wr=cosT[j*st],wi=sinT[j*st],a=i+j,b=a+len/2;
+    const xr=re[b]*wr-im[b]*wi,xi=re[b]*wi+im[b]*wr;re[b]=re[a]-xr;im[b]=im[a]-xi;re[a]+=xr;im[a]+=xi}}}
+const formant=f=>Math.exp(-Math.pow(Math.log2(f/550),2)/1.2)+.55*Math.exp(-Math.pow(Math.log2(f/1800),2)/.35)+.3*Math.exp(-Math.pow(Math.log2(f/3000),2)/.25)+.02;
+let phraseT=0,syl=0,sibOn=0,envLevel=-80;
+function synth(n){ // vocal-ish: harmonic series with vibrato + formants, breath noise, 's' bursts, a little rumble
+  for(let i=0;i<n;i++){t+=1/SR;
+    const phrase=Math.sin(t*.9)>-.75;const s=.5+.5*Math.sin(t*9+Math.sin(t*2.3)*2);
+    envA+=((phrase?.25+.75*s:0)-envA)*.0015;const sibT=(Math.sin(t*3.1)>.93)&&phrase?1:0;sibA+=(sibT-sibA)*.004;
+    vib=Math.sin(t*2*Math.PI*5.5)*.012;f0=(196+30*Math.sin(t*.37))*(1+vib);
+    let v=0;for(let k=1;k<=40;k++){const fk=f0*k;if(fk>16000)break;ph[k]+=2*Math.PI*fk/SR;v+=Math.sin(ph[k])*formant(fk)/Math.sqrt(k)}
+    v*=envA*.16;nz=Math.random()*2-1;const hp=nz-hpPrev;hpPrev=nz;v+=hp*sibA*.06+nz*envA*.002;
+    rumPh+=2*Math.PI*38/SR;v+=Math.sin(rumPh)*.004;
+    ring[wpos]=v;wpos=(wpos+1)%N}
+  envLevel=20*Math.log10(envA*.06+1e-5)}
+const magIn=new Float64Array(N/2+1).fill(-120),cum=new Float64Array(N/2+2);
+function analyse(){for(let i=0;i<N;i++){re[i]=ring[(wpos+i)%N]*win[i];im[i]=0}fft();
+  for(let k=1;k<=N/2;k++){const db=10*Math.log10((re[k]*re[k]+im[k]*im[k])/(N*N/16)+1e-14);magIn[k]=db>magIn[k]?magIn[k]*.4+db*.6:magIn[k]*.85+db*.15}
+  cum[0]=0;for(let k=0;k<=N/2;k++)cum[k+1]=cum[k]+Math.pow(10,magIn[Math.max(1,k)]/10)}
+
+// ---------- processing curves (dB vs frequency) ----------
+const TG=[[3,3,-2,-2,0,3,1,1],[0,1.5,-3,0,6,7,4,4],[-1.5,-1.5,-1.5,-1.5,8,10,7,7],[-5,0,-1,1,6.5,6.5,3.5,3.5]],BANDS=[125,250,500,1000,2000,4000,8000,12000];
+const curve={
+  lowcut:f=>{const fc=lcHz();return fc?-10*Math.log10(1+Math.pow(fc/f,8)):0},
+  shape:f=>BANDS.reduce((a,b,i)=>a+TG[S.tone][i]*S.shape*.6*Math.exp(-Math.pow(Math.log2(f/b),2)*1.6),0),
+  deess:f=>-(sibA*(S.deSmart?S.deess:Math.max(0,(-20-(-60+60*S.deess))/20))*12)*(f>3500?Math.min(1,(f-3500)/1500):0)*(f>15000?Math.max(0,1-(f-15000)/5000):1),
+  eq:f=>(S.lo-.5)*24/(1+Math.pow(f/S.fLo,2))+(S.mid-.5)*24*Math.exp(-Math.pow(Math.log2(f/S.fMid),2)*.9)+(S.hi-.5)*24/(1+Math.pow(S.fHi/f,2))};
+const RANGE={lowcut:[20,400],gate:[20,20000],level:[20,20000],shape:[80,16000],deess:[2500,20000],comp:[20,20000],eq:[30,16000],sat:[20,20000]};
+
+// ---------- draw ----------
+const cv=$('spec'),g=cv.getContext('2d'),W=cv.width,H=cv.height;let z0=20,z1=20000,frameAcc=0;
+const sat=$('satV').getContext('2d');
+function binAt(f){ // Catmull-Rom interpolation between FFT bins (smooth curve, no facets)
+  const kf=f*N/SR,k=Math.floor(kf),u=kf-k,M=i=>magIn[Math.max(1,Math.min(N/2,i))];if(k<1)return magIn[1];
+  const p0=M(k-1),p1=M(k),p2=M(k+1),p3=M(k+2);return p1+.5*u*(p2-p0+u*(2*p0-5*p1+4*p2-p3+u*(3*(p1-p2)+p3-p0)))}
+function smoothAt(f){ // fractional-octave smoothing: 1/12 oct at the low end widening to 1/6 oct up top (power average over the FFT bins)
+  const w=1/12+Math.max(0,Math.log2(f/1000))/12*(1/6-1/12)*2.5,wc=Math.min(1/6,w);
+  const k0=f*Math.pow(2,-wc/2)*N/SR,k1=f*Math.pow(2,wc/2)*N/SR;
+  if(k1-k0<2)return binAt(f);                                      // narrower than 2 bins: interpolate between bins
+  const a=Math.max(1,Math.floor(k0)),b=Math.min(N/2,Math.ceil(k1));return 10*Math.log10((cum[b+1]-cum[a])/(b-a+1)+1e-20)}
+function draw(){requestAnimationFrame(draw);
+  synth(800);if((frameAcc+=800)>=HOP/2){frameAcc=0;analyse()}
+  const f=focus||touch,[r0,r1]=f?RANGE[f]:[20,20000];z0*=Math.pow(r0/z0,.12);z1*=Math.pow(r1/z1,.12);
+  const F=x=>z0*Math.pow(z1/z0,x/W),X=fr=>Math.log(fr/z0)/Math.log(z1/z0)*W;
+  const Y=db=>H-18-(db+90)/78*(H-30),Yc=db=>H/2-db*(H/2-22)/15;
+  g.fillStyle=css('--well');g.fillRect(0,0,W,H);g.font='20px system-ui';g.textAlign='center';
+  for(const fr of [20,30,50,100,200,300,500,1000,2000,3000,5000,10000,20000]){const x=X(fr);if(x<14||x>W-14)continue;g.strokeStyle=css('--grid');g.lineWidth=1;g.beginPath();g.moveTo(x,0);g.lineTo(x,H-20);g.stroke();g.fillStyle=css('--dim');g.fillText(fr>=1000?fr/1000+'k':fr,x,H-2)}
+  g.textAlign='left';
+  const tot=fr=>{let a=0;for(const k in curve)a+=curve[k](fr);return a};
+  const inDb=new Float64Array(W+1);for(let x=0;x<=W;x+=2)inDb[x]=smoothAt(F(x));
+  // input fill
+  g.beginPath();for(let x=0;x<=W;x+=2){const y=Y(inDb[x]);x?g.lineTo(x,y):g.moveTo(x,y)}g.lineTo(W,H);g.lineTo(0,H);g.closePath();g.fillStyle=css('--infill');g.fill();
+  // output line
+  const lvlGain=S.level*Math.max(-6,Math.min(14,.66*(-18-envLevel)))*(envLevel>-60?1:0);
+  g.beginPath();for(let x=0;x<=W;x+=2){const y=Y(inDb[x]+(S.byp||S.ab?0:tot(F(x))+lvlGain*.4));x?g.lineTo(x,y):g.moveTo(x,y)}g.strokeStyle=css('--ink');g.lineWidth=2.2;g.stroke();
+  // module curves
+  g.strokeStyle=css('--mark');g.globalAlpha=.3;g.setLineDash([6,8]);g.beginPath();g.moveTo(0,Yc(0));g.lineTo(W,Yc(0));g.stroke();g.setLineDash([]);g.globalAlpha=1;
+  const isTone=k=>k in curve;
+  for(const k in curve){const fn=curve[k];g.beginPath();for(let x=0;x<=W;x+=2){const y=Yc(Math.max(-15,Math.min(15,fn(F(x)))));x?g.lineTo(x,y):g.moveTo(x,y)}
+    g.strokeStyle=css('--c-'+k);g.globalAlpha=f&&isTone(f)?(f===k?1:.15):.85;g.lineWidth=f===k?4:2.4;g.stroke();g.globalAlpha=1}
+  g.fillStyle=css('--dim');g.font='20px system-ui';g.fillText(f?`${f.toUpperCase()} · ${Math.round(z0)} Hz - ${z1>=1000?(z1/1000).toFixed(1)+' k':Math.round(z1)+' '}Hz`:'20 Hz - 20 kHz',14,28);
+  // meters in modules
+  const thr=S.gate<.01?null:-80+60*S.gate,closed=thr!==null&&envLevel<thr;
+  $('gLev').style.height=Math.max(0,(envLevel+80)/80*100)+'%';$('gLev').style.background=closed?css('--warn'):css('--dim');$('gLed').classList.toggle('on',closed);
+  $('lvBar').style.top=(lvlGain>=0?50-lvlGain/14*50:50)+'%';$('lvBar').style.height=Math.abs(lvlGain)/14*50+'%';$('lvVal').textContent=(lvlGain>0?'+':'')+lvlGain.toFixed(1)+' dB';
+  const deGr=-curve.deess(8000);$('deBar').style.height=Math.min(100,deGr/14*100)+'%';
+  const gr=Math.max(0,envLevel+32)*S.comp*.55;$('cBar').style.height=Math.min(100,gr/20*100)+'%';$('cLed').classList.toggle('on',gr>1);
+  $('aGain').textContent=(lvlGain>0?'+':'')+lvlGain.toFixed(1)+' dB';$('aIn').textContent=envLevel<-79?'-inf':envLevel.toFixed(1)+' dB';
+  const mh=$('mIn').clientHeight-28;$('mIn').querySelector('.fill').style.height=Math.max(0,(envLevel+S.inG+60)/60*mh)+'px';
+  $('mOut').querySelector('.fill').style.height=Math.max(0,(Math.min(-6,envLevel+lvlGain-gr*.3)+S.outG+60)/60*mh)+'px';
+  // sat icon
+  const d=1+S.sat*4,m=S.satMode,fx=x=>m===0?(Math.tanh(d*(x+.25*S.sat))-Math.tanh(d*.25*S.sat))/Math.tanh(d):m===1?Math.tanh(d*x)/Math.tanh(d):(1-S.sat)*x+S.sat*Math.max(-1,Math.min(1,Math.round(Math.tanh(8*x)*5)/5));
+  sat.fillStyle=css('--well');sat.fillRect(0,0,60,60);sat.strokeStyle=css('--edge');sat.beginPath();sat.moveTo(0,60);sat.lineTo(60,0);sat.stroke();
+  sat.beginPath();for(let i=0;i<=60;i+=2){const x=i/30-1,y=30-fx(x)*26;i?sat.lineTo(i,y):sat.moveTo(i,y)}sat.strokeStyle=css('--acc');sat.lineWidth=2.5;sat.stroke();
+}
+draw();
+</script>
+</body>
+</html>
