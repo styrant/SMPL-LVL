@@ -318,7 +318,7 @@ function smoothAt(f){ // fractional-octave smoothing: 1/12 oct at the low end wi
   const a=Math.max(1,Math.floor(k0)),b=Math.min(N/2,Math.ceil(k1));return 10*Math.log10((cum[b+1]-cum[a])/(b-a+1)+1e-20)}
 function draw(){requestAnimationFrame(draw);
   synth(800);updateShaper();if((frameAcc+=800)>=HOP/2){frameAcc=0;analyse()}
-  const f=focus||touch,[r0,r1]=f?RANGE[f]:[20,20000];z0*=Math.pow(r0/z0,.12);z1*=Math.pow(r1/z1,.12);
+  const f=null;   // fixed 20 Hz - 20 kHz view (no zooming)
   const F=x=>z0*Math.pow(z1/z0,x/W),X=fr=>Math.log(fr/z0)/Math.log(z1/z0)*W;
   const Y=db=>H-18-(db+90)/78*(H-30),Yc=db=>H/2-db*(H/2-22)/15;
   g.fillStyle=css('--well');g.fillRect(0,0,W,H);g.font='20px system-ui';g.textAlign='center';
