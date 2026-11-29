@@ -177,9 +177,16 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <input type="number" value="10000" style="width:33%;background:var(--well);color:var(--ink);border:1px solid var(--edge);border-radius:4px;font-size:11px;padding:2px 3px" id="fHi"></div></div>
   </div>
 </div>
-<div style="margin-top:10px;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--dim)">
-  <button id="gridBtn" style="background:var(--ctl);color:var(--ink);border:1px solid var(--edge);border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit">Show grid / rulers</button>
-  <span>(demo only, not part of the plugin; press G to toggle)</span></div>
+<div id="gridOpts" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;color:var(--dim);max-width:960px">
+  <b style="color:var(--ink);font-weight:600">Guides (demo only):</b>
+  <label><input type="checkbox" data-k="fine"> 8 px grid</label>
+  <label><input type="checkbox" data-k="major"> 40 px grid</label>
+  <label><input type="checkbox" data-k="rulers"> rulers</label>
+  <label><input type="checkbox" data-k="boxes"> module boxes</label>
+  <label><input type="checkbox" data-k="centres"> centre lines</label>
+  <label><input type="checkbox" data-k="rows"> row guides</label>
+  <label><input type="checkbox" data-k="size"> size</label>
+  <span>· G toggles all off / back on</span></div>
 <p class="note"><b>Draft 3: full layout D, 960 × 472</b> (574 with the cog panel open). Everything works: drag a module's grip ⠿ to reorder the chain; drag the IN/OUT meters to set gain (double-click resets); the palette button sets theme and hue; the cog opens the advanced panel; A/B and the power button toggle.<br>
 <b>Spectrum:</b> a real 8192-point FFT (5.9 Hz bins at 48 kHz, Hann window, 75 % overlap, light smoothing over time) of simulated vocal audio. Each pixel interpolates between bins on the log scale, and the display uses about 1/12-octave smoothing at the low end widening to 1/6 octave at the top, so the low end is smooth and the harmonics stay readable. Hover or adjust a module and the spectrum zooms to its range, highlighting its curve. In the plugin the same analysis would run only while the window is open.</p>
 
@@ -362,30 +369,32 @@ function draw(){requestAnimationFrame(draw);
 }
 draw();
 
-// ---------- demo-only grid / ruler overlay ----------
+// ---------- demo-only guides overlay: each layer can be toggled ----------
 (function(){
-  const plug=$('plug'),cv=document.createElement('canvas');cv.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:50;display:none';plug.appendChild(cv);
-  let on=false;
+  const plug=$('plug'),cv=document.createElement('canvas');cv.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:50';plug.appendChild(cv);
+  const O={};let saved=null;
+  const boxes=[...document.querySelectorAll('#gridOpts input')];
   function draw(){const r=plug.getBoundingClientRect(),dpr=devicePixelRatio||1,W=Math.round(r.width),H=Math.round(r.height);
     cv.width=W*dpr;cv.height=H*dpr;cv.style.width=W+'px';cv.style.height=H+'px';const g=cv.getContext('2d');g.scale(dpr,dpr);g.clearRect(0,0,W,H);
-    for(let x=0;x<=W;x+=8){g.strokeStyle=x%40?'rgba(0,200,255,.10)':'rgba(0,200,255,.30)';g.beginPath();g.moveTo(x+.5,0);g.lineTo(x+.5,H);g.stroke()}
-    for(let y=0;y<=H;y+=8){g.strokeStyle=y%40?'rgba(0,200,255,.10)':'rgba(0,200,255,.30)';g.beginPath();g.moveTo(0,y+.5);g.lineTo(W,y+.5);g.stroke()}
-    // rulers
-    g.fillStyle='rgba(10,20,30,.85)';g.fillRect(0,0,W,14);g.fillRect(0,0,22,H);g.fillStyle='#7fdcff';g.font='9px system-ui';
-    for(let x=0;x<=W;x+=40){g.fillRect(x,8,1,6);g.fillText(x,x+2,9)}for(let y=40;y<=H;y+=40){g.fillRect(16,y,6,1);g.fillText(y,1,y-2)}
-    // module columns and centre lines
-    const ch=$('chain').getBoundingClientRect();
-    document.querySelectorAll('.mod').forEach(m=>{const b=m.getBoundingClientRect(),x=b.left-r.left,cx=x+b.width/2;
-      g.strokeStyle='rgba(255,90,200,.55)';g.setLineDash([4,3]);g.beginPath();g.moveTo(cx+.5,ch.top-r.top);g.lineTo(cx+.5,ch.bottom-r.top);g.stroke();g.setLineDash([]);
-      g.strokeStyle='rgba(255,200,0,.5)';g.strokeRect(x+.5,b.top-r.top+.5,b.width-1,b.height-1)});
-    // row guides inside the modules (grip / control / buttons / delta / title)
-    const m0=document.querySelector('.mod'),mb=m0.getBoundingClientRect();
-    [['.grip','grip'],['.ctrl','control'],['.sub','buttons'],['.drow','delta'],['.lbl','title']].forEach(([sel,name])=>{const e=m0.querySelector(':scope>'+sel)||m0.querySelector(sel);if(!e)return;const b=e.getBoundingClientRect();
-      g.strokeStyle='rgba(120,255,120,.45)';g.beginPath();g.moveTo(22,b.top-r.top+.5);g.lineTo(W,b.top-r.top+.5);g.stroke();g.fillStyle='#9f9';g.fillText(name+' '+Math.round(b.top-mb.top),W-60,b.top-r.top+10)});
-    g.fillStyle='#7fdcff';g.font='10px system-ui';g.fillText(W+' x '+H+' px',W-80,H-6)}
-  function toggle(){on=!on;cv.style.display=on?'block':'none';$('gridBtn').textContent=on?'Hide grid / rulers':'Show grid / rulers';if(on)draw()}
-  $('gridBtn').onclick=toggle;document.addEventListener('keydown',e=>{if(e.key==='g'||e.key==='G')toggle()});
-  setInterval(()=>{if(on)draw()},500);
+    const line=(x0,y0,x1,y1,c)=>{g.strokeStyle=c;g.beginPath();g.moveTo(x0,y0);g.lineTo(x1,y1);g.stroke()};
+    if(O.fine){for(let x=0;x<=W;x+=8)if(x%40)line(x+.5,0,x+.5,H,'rgba(0,200,255,.09)');for(let y=0;y<=H;y+=8)if(y%40)line(0,y+.5,W,y+.5,'rgba(0,200,255,.09)')}
+    if(O.major){for(let x=0;x<=W;x+=40)line(x+.5,0,x+.5,H,'rgba(0,200,255,.28)');for(let y=0;y<=H;y+=40)line(0,y+.5,W,y+.5,'rgba(0,200,255,.28)')}
+    if(O.boxes||O.centres){const ch=$('chain').getBoundingClientRect();
+      document.querySelectorAll('.mod').forEach(m=>{const b=m.getBoundingClientRect(),x=b.left-r.left,cx=x+b.width/2;
+        if(O.centres){g.setLineDash([4,3]);line(cx+.5,ch.top-r.top,cx+.5,ch.bottom-r.top,'rgba(255,90,200,.6)');g.setLineDash([])}
+        if(O.boxes){g.strokeStyle='rgba(255,200,0,.55)';g.strokeRect(x+.5,b.top-r.top+.5,b.width-1,b.height-1)}})}
+    if(O.rows){const m0=document.querySelector('.mod'),mb=m0.getBoundingClientRect();g.font='9px system-ui';
+      [['.grip','grip'],['.ctrl','control'],['.sub','buttons'],['.drow','delta'],['.lbl','title']].forEach(([sel,name])=>{const e=m0.querySelector(':scope>'+sel)||m0.querySelector(sel);if(!e)return;const b=e.getBoundingClientRect();
+        line(0,b.top-r.top+.5,W,b.top-r.top+.5,'rgba(120,255,120,.5)');g.fillStyle='#9f9';g.fillText(name+' '+Math.round(b.top-mb.top),W-62,b.top-r.top+10)})}
+    if(O.rulers){g.fillStyle='rgba(10,20,30,.85)';g.fillRect(0,0,W,14);g.fillRect(0,0,22,H);g.fillStyle='#7fdcff';g.font='9px system-ui';
+      for(let x=0;x<=W;x+=8)g.fillRect(x,x%40?11:7,1,x%40?3:7);for(let x=40;x<=W;x+=40)g.fillText(x,x+2,9);
+      for(let y=0;y<=H;y+=8)g.fillRect(y%40?19:15,y,y%40?3:7,1);for(let y=40;y<=H;y+=40)g.fillText(y,1,y-2)}
+    if(O.size){g.fillStyle='#7fdcff';g.font='10px system-ui';g.fillText(W+' x '+H+' px',W-80,H-6)}}
+  boxes.forEach(b=>b.onchange=()=>{O[b.dataset.k]=b.checked;saved=null;draw()});
+  document.addEventListener('keydown',e=>{if(e.key!=='g'&&e.key!=='G')return;
+    if(saved){boxes.forEach(b=>{b.checked=!!saved[b.dataset.k];O[b.dataset.k]=b.checked});saved=null}
+    else{saved={...O};boxes.forEach(b=>{b.checked=false;O[b.dataset.k]=false})}draw()});
+  setInterval(draw,500);
 })();
 </script>
 </body>
