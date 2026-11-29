@@ -117,7 +117,7 @@ const STANDALONE=false; // file loading reserved for future standalone editor
 
 const WORKLET=`
 class Lvl extends AudioWorkletProcessor{
-  static get parameterDescriptors(){return[{name:'amount',defaultValue:.5,minValue:0,maxValue:1},{name:'bypass',defaultValue:0},{name:'target',defaultValue:-18},{name:'gate',defaultValue:-43},{name:'lcf',defaultValue:0},{name:'lcpost',defaultValue:0},{name:'shape',defaultValue:.5},{name:'tone',defaultValue:1},{name:'speed',defaultValue:.4},{name:'range',defaultValue:6}]}
+  static get parameterDescriptors(){return[{name:'amount',defaultValue:.5,minValue:0,maxValue:1},{name:'bypass',defaultValue:0},{name:'target',defaultValue:-18},{name:'gate',defaultValue:-80},{name:'lcf',defaultValue:0},{name:'lcpost',defaultValue:0},{name:'shape',defaultValue:0},{name:'tone',defaultValue:1},{name:'speed',defaultValue:.4},{name:'range',defaultValue:6}]}
   constructor(){super();const sr=sampleRate;this.sr=sr;
     // K-weighting style detector: high-shelf (+4 dB @1.5k) then high-pass 38 Hz (RBJ biquads)
     this.f=[this.shelf(1500,4,.707),this.hp(38,.5)];
@@ -202,7 +202,7 @@ registerProcessor('smpl-lvl',Lvl);`;
 let ctx,node,inA,outA,live=null,src=null,playing=false,bypass=false;
 const db=x=>20*Math.log10(Math.max(x,1e-9));
 const hist=[];let last={L:-120,g:0,gate:false};
-const st={amount:.5,gate:-43,lcf:0,lcpost:0,target:-18,shape:.5,tone:1,speed:.4,range:6}; // ratio fixed at 3:1 (measured)
+const st={amount:.5,gate:-80,lcf:0,lcpost:0,target:-18,shape:0,tone:1,speed:.4,range:6}; // ratio fixed at 3:1 (measured)
 const setP=(k,v)=>{st[k]=v;if(node)node.parameters.get(k).setValueAtTime(v,ctx.currentTime)};
 
 async function build(){
@@ -260,7 +260,7 @@ function makeKnob(el,{get,set,fmt,dflt,detents=[],hold=.05}){
 makeKnob(document.getElementById('kLevel'),{get:()=>st.amount,set:v=>setP('amount',v),fmt:v=>Math.round(v*100)+'%',dflt:.5});
 // GATE: off (-80) .. -20 dB
 const gMap=v=>-80+60*v;
-makeKnob(document.getElementById('kGate'),{get:()=>(st.gate+80)/60,set:v=>setP('gate',gMap(v)),fmt:v=>v<.01?'OFF':Math.round(gMap(v))+'',dflt:37/60});
+makeKnob(document.getElementById('kGate'),{get:()=>(st.gate+80)/60,set:v=>setP('gate',gMap(v)),fmt:v=>v<.01?'OFF':Math.round(gMap(v))+'',dflt:0});
 // LOW CUT: off, 20-400 Hz log
 const lcMap=v=>v<.01?0:20*Math.pow(20,v);
 makeKnob(document.getElementById('kLC'),{get:()=>st.lcf?Math.log(st.lcf/20)/Math.log(20):0,set:v=>setP('lcf',lcMap(v)),fmt:v=>v<.01?'OFF':Math.round(lcMap(v))+'Hz',dflt:0,
@@ -269,7 +269,7 @@ document.querySelectorAll('#lcMode button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#lcMode button').forEach(x=>x.classList.toggle('on',x===b));setP('lcpost',+b.dataset.v)});
 
 // SHAPE 0-100 % + target colour
-makeKnob(document.getElementById('kShape'),{get:()=>st.shape,set:v=>setP('shape',v),fmt:v=>v<.01?'OFF':Math.round(v*100)+'%',dflt:.5});
+makeKnob(document.getElementById('kShape'),{get:()=>st.shape,set:v=>setP('shape',v),fmt:v=>v<.01?'OFF':Math.round(v*100)+'%',dflt:0});
 document.querySelectorAll('#toneSel button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#toneSel button').forEach(x=>x.classList.toggle('on',x===b));setP('tone',+b.dataset.v)});
 // view settings (theme + accent hue), remembered per viewer
