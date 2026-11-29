@@ -74,7 +74,6 @@ canvas{width:100%;height:100%;background:var(--well);border:1px solid var(--edge
   <div class="adv" id="adv">
     <div><div class="row">Gain <b id="sGain">0.0 dB</b></div><div class="row">Input <b id="sIn">-∞</b></div></div>
     <div><div class="row">Target <b id="vT">-18 dB</b></div><input id="rT" type="range" min="-30" max="-6" step="0.5" value="-18"></div>
-    <div><div class="row">Ratio <b id="vR">3.0:1</b></div><input id="rR" type="range" min="1.2" max="10" step="0.1" value="3"></div>
   </div>
 
   <button class="icon" id="cog" title="Advanced settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
@@ -85,7 +84,7 @@ const STANDALONE=false; // file loading reserved for future standalone editor
 
 const WORKLET=`
 class Lvl extends AudioWorkletProcessor{
-  static get parameterDescriptors(){return[{name:'amount',defaultValue:.5,minValue:0,maxValue:1},{name:'bypass',defaultValue:0},{name:'target',defaultValue:-18},{name:'ratio',defaultValue:3},{name:'gate',defaultValue:-43},{name:'lcf',defaultValue:0},{name:'lcpost',defaultValue:0}]}
+  static get parameterDescriptors(){return[{name:'amount',defaultValue:.5,minValue:0,maxValue:1},{name:'bypass',defaultValue:0},{name:'target',defaultValue:-18},{name:'gate',defaultValue:-43},{name:'lcf',defaultValue:0},{name:'lcpost',defaultValue:0}]}
   constructor(){super();const sr=sampleRate;this.sr=sr;
     // K-weighting style detector: high-shelf (+4 dB @1.5k) then high-pass 38 Hz (RBJ biquads)
     this.f=[this.shelf(1500,4,.707),this.hp(38,.5)];
@@ -106,7 +105,7 @@ class Lvl extends AudioWorkletProcessor{
   setLC(f){this.lcF=f;if(f>0)this.lc=[0,1].map(()=>[this.hp(f,.707),this.hp(f,.707)].map(b=>({...b})))} /* 24 dB/oct, 2 per channel */
   lcRun(c,x){if(this.lcF<=0)return x;for(const b of this.lc[c])x=this.run(b,x);return x}
   process(ins,outs,P){const i=ins[0],o=outs[0];if(!i.length){return true}
-    const T=P.target[0],SL=1-1/P.ratio[0],GT=P.gate[0],post=P.lcpost[0]>.5;if(P.lcf[0]!==this.lcF)this.setLC(P.lcf[0]);
+    const T=P.target[0],SL=2/3 /* fixed 3:1, measured */,GT=P.gate[0],post=P.lcpost[0]>.5;if(P.lcf[0]!==this.lcF)this.setLC(P.lcf[0]);
     if(P.bypass[0]>.5){for(let c=0;c<o.length;c++)o[c].set(i[c]||i[0]);this.port.postMessage({L:-120,g:0,gate:false,byp:1});return true}
     const A=P.amount[0],byp=A<=0,n=i[0].length,sr=this.sr,rel=4/sr,gcl=30/sr;let L=-120;
     for(let s=0;s<n;s++){const ch=[];for(let c=0;c<o.length;c++){const v=(i[c]||i[0])[s];ch.push(post?v:this.lcRun(c,v))}
@@ -127,7 +126,7 @@ registerProcessor('smpl-lvl',Lvl);`;
 let ctx,node,inA,outA,live=null,src=null,playing=false,bypass=false;
 const db=x=>20*Math.log10(Math.max(x,1e-9));
 const hist=[];let last={L:-120,g:0,gate:false};
-const st={amount:.5,gate:-43,lcf:0,lcpost:0,target:-18,ratio:3};
+const st={amount:.5,gate:-43,lcf:0,lcpost:0,target:-18}; // ratio fixed at 3:1 (measured)
 const setP=(k,v)=>{st[k]=v;if(node)node.parameters.get(k).setValueAtTime(v,ctx.currentTime)};
 
 async function build(){
@@ -173,7 +172,6 @@ document.querySelectorAll('#lcMode button').forEach(b=>b.onclick=()=>{
 // advanced
 document.getElementById('cog').onclick=e=>{e.currentTarget.classList.toggle('on',document.getElementById('adv').classList.toggle('open'))};
 document.getElementById('rT').oninput=e=>{setP('target',+e.target.value);document.getElementById('vT').textContent=e.target.value+' dB';};
-document.getElementById('rR').oninput=e=>{setP('ratio',+e.target.value);document.getElementById('vR').textContent=(+e.target.value).toFixed(1)+':1';};
 document.getElementById('bypass').onclick=e=>{bypass=!bypass;e.currentTarget.classList.toggle('on',bypass);setP('bypass',bypass?1:0)};
 st.bypass=0;
 
