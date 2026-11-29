@@ -44,8 +44,9 @@ input[type=range]{width:100%;accent-color:var(--acc)}
     <h1>SMPL<b>-</b>LVL</h1>
     <span class="sub">pink-noise referenced vocal leveller</span>
     <span class="sp"></span>
-    <label class="file">Load vocal…<input id="file" type="file" accept="audio/*"></label>
-    <button id="play">Play</button>
+    <!-- STANDALONE ONLY: file loading stays off in the VST build -->
+    <label class="file standalone" hidden>Load vocal…<input id="file" type="file" accept="audio/*"></label>
+    <button id="play">Start input</button>
     <button id="bypass">Bypass</button>
   </header>
 
@@ -62,10 +63,13 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   <p class="note">How it works: an internal pink-noise generator runs at a fixed reference level through the same band splitter as the vocal.
   Each band of the vocal is compared to the matching band of the pink reference, and a smoothed gain pulls it toward that target —
   broadband level (the "ride") plus a partial per-band tonal balance (the "shape"). Signal below the gate is held, so breaths and silence aren't pumped up.
-  Waveform: top = input, bottom = output.</p>
+  Waveform: top = input, bottom = output. In the VST the input is the host track; in this draft, "Start input" uses your audio interface/mic to stand in for it.</p>
 </div>
 
 <script>
+// VST mode: audio comes from the host track (simulated here with the audio interface input).
+// File loading is reserved for a future standalone editor.
+const STANDALONE=false;
 const BANDS=[{f:150,n:'150'},{f:400,n:'400'},{f:1000,n:'1k'},{f:2800,n:'2.8k'},{f:7000,n:'7k'}];
 const P={
   target:{l:'Target',min:-36,max:-6,v:-18,u:'dB'},
@@ -157,12 +161,22 @@ function tick(){
 function meter(id,l){const m=document.getElementById(id),p=Math.max(0,Math.min(100,(l+60)/60*100));
   m.querySelector('.fill').style.height=p+'%';m.querySelector('.tgt').style.bottom=((P.target.v+60)/60*100)+'%';}
 
-document.getElementById('file').onchange=async e=>{
-  if(!ctx)build();const f=e.target.files[0];if(!f)return;
-  buf=await ctx.decodeAudioData(await f.arrayBuffer());stop();start();};
-function start(){if(!buf)return;ctx.resume();src=ctx.createBufferSource();src.buffer=buf;src.loop=true;src.connect(N.inBus);src.start();playing=true;document.getElementById('play').textContent='Stop';}
-function stop(){if(src){src.stop();src.disconnect();src=null}playing=false;document.getElementById('play').textContent='Play';}
-document.getElementById('play').onclick=()=>{if(!buf)return alert('Load a vocal file first');playing?stop():start()};
+let live=null;
+async function startHost(){ // simulates the DAW feeding the plugin's input
+  if(!ctx)build();await ctx.resume();
+  const ms=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  live={ms,node:ctx.createMediaStreamSource(ms)};live.node.connect(N.inBus);playing=true;
+  document.getElementById('play').textContent='Stop input';}
+function stopHost(){if(live){live.node.disconnect();live.ms.getTracks().forEach(t=>t.stop());live=null}
+  playing=false;document.getElementById('play').textContent='Start input';}
+document.getElementById('play').onclick=()=>playing?stopHost():startHost().catch(e=>alert('No input: '+e.message));
+if(STANDALONE){
+  document.querySelector('.standalone').hidden=false;
+  document.getElementById('file').onchange=async e=>{
+    if(!ctx)build();const f=e.target.files[0];if(!f)return;stopHost();
+    buf=await ctx.decodeAudioData(await f.arrayBuffer());await ctx.resume();
+    src=ctx.createBufferSource();src.buffer=buf;src.loop=true;src.connect(N.inBus);src.start();playing=true;};
+}
 document.getElementById('bypass').onclick=e=>{bypass=!bypass;e.target.classList.toggle('on',bypass)};
 </script>
 </body>
