@@ -72,3 +72,23 @@ if(SMPL_VOX_SNAPSHOT_TEST)
     target_compile_definitions(editor_snapshot PRIVATE $<TARGET_PROPERTY:SMPL_VOX,COMPILE_DEFINITIONS>)
     target_link_libraries(editor_snapshot PRIVATE SMPL_VOX juce::juce_recommended_config_flags)
 endif()
+
+# SMPL Capture: renders test signals through any VST3 while stepping its parameters (training / modelling data)
+option(SMPL_CAPTURE "Build the smpl-capture tool" ON)
+if(SMPL_CAPTURE)
+    juce_add_console_app(smpl_capture PRODUCT_NAME "smpl-capture")
+    target_sources(smpl_capture PRIVATE capture/Capture.cpp)
+    set_target_properties(smpl_capture PROPERTIES OUTPUT_NAME "smpl-capture")
+    target_compile_definitions(smpl_capture PRIVATE
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_USE_FLAC=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0)
+    target_link_libraries(smpl_capture PRIVATE
+        juce::juce_audio_processors
+        juce::juce_audio_formats
+        juce::juce_dsp
+        juce::juce_cryptography
+        juce::juce_recommended_config_flags)
+endif()

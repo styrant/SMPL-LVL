@@ -1,0 +1,1554 @@
+// SMPL Capture
+// Plays test signals through a VST3 plug-in while stepping through chosen parameters, renders offline,
+// and writes sample-aligned FLAC plus metadata and measurements for modelling / training.
+//
+//   smpl-capture                        guided setup (pick a plug-in, a capture type, map its parameters)
+//   smpl-capture <plugin.vst3> [out]    guided setup for that plug-in
+//   smpl-capture --job job.json         re-run a saved setup without questions
+//   smpl-capture --list <plugin.vst3>   print the plug-in's parameters
+//
+// Output folder:
+//   manifest.json        plug-in, host settings, parameter roles, test-signal layout, checks
+//   job.json             the setup (re-run with --job)
+//   input.flac           the test signal (mono); every take's output is aligned to it sample for sample
+//   takes/take_NNNN.flac output for one parameter setting
+//   takes/sweep_*.flac   output while one parameter moves slowly (with *_param.npy: its value per sample)
+//   takes.jsonl          one row per take: parameter values, split, take-level measurements
+//   segments.jsonl       one row per take x test segment: what was played and what was measured
+//   env/*_gain.npy       gain over time at 1 ms resolution (output level minus input level, dB)
+//   report.html          plots and checks, to look at before training on the capture
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_dsp/juce_dsp.h>
+#include <juce_cryptography/juce_cryptography.h>
+#include <numeric>
+#include <set>
+#include <iostream>
+#include <string>
+
+using namespace juce;
+
+namespace cap
+{
+static constexpr const char* kToolVersion = "0.1.0";
+static constexpr double kPi = 3.14159265358979323846;
+
+// ======================================================================= console
+static void say (const String& s = {}) { std::cout << s << std::endl; }
+static bool gAuto = false;   // --yes: accept every default
+static bool gNpy = false, gRealtime = false;
+static String ask (const String& prompt)
+{
+    std::cout << prompt << std::flush;
+    if (gAuto) { std::cout << std::endl; return {}; }
+    std::string s;
+    if (! std::getline (std::cin, s)) return {};
+    return String (s).trim();
+}
+static bool yes (const String& prompt, bool dflt)
+{
+    const auto a = ask (prompt + (dflt ? " [Y/n] " : " [y/N] ")).toLowerCase();
+    return a.isEmpty() ? dflt : a.startsWith ("y");
+}
+static String unquote (String s) { s = s.trim(); if (s.startsWith ("\"") || s.startsWith ("'")) s = s.substring (1); if (s.endsWith ("\"") || s.endsWith ("'")) s = s.dropLastCharacters (1); return s; }
+static double db (double lin) { return 20.0 * std::log10 (std::max (lin, 1e-12)); }
+static double pdb (double pow) { return 10.0 * std::log10 (std::max (pow, 1e-24)); }
+static var num (double v, int places = 3) { if (! std::isfinite (v)) return {}; const double m = std::pow (10.0, places); return std::round (v * m) / m; }
+
+// ======================================================================= capture types and parameter roles
+enum Type { compression = 1, saturation = 2, other = 3 };
+static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : "other"; }
+
+enum class Policy { grid, allChoices, fixed };
+struct RoleDef { String key, label, hint; Policy policy; int n; bool sweep; };
+
+static std::vector<RoleDef> rolesFor (int type)
+{
+    if (type == compression)
+        return {
+            { "threshold",   "THRESHOLD",                     "the level where compression starts",                         Policy::grid, 5, true },
+            { "amount",      "AMOUNT / PEAK REDUCTION / INPUT","the main knob of one-knob compressors, used instead of threshold", Policy::grid, 5, true },
+            { "ratio",       "RATIO",                         "",                                                            Policy::grid, 4, false },
+            { "attack",      "ATTACK",                        "",                                                            Policy::grid, 4, false },
+            { "release",     "RELEASE",                       "",                                                            Policy::grid, 4, false },
+            { "knee",        "KNEE",                          "",                                                            Policy::grid, 3, false },
+            { "mode",        "MODE / CHARACTER",              "e.g. OPTO / FET / VCA / Fixed / Vintage",                     Policy::allChoices, 0, false },
+            { "autoRelease", "AUTO RELEASE / PROGRAM-DEPENDENT","",                                                          Policy::allChoices, 0, false },
+            { "scHpf",       "SIDECHAIN HIGH-PASS",           "",                                                            Policy::grid, 3, false },
+            { "makeup",      "MAKEUP / OUTPUT GAIN",          "held fixed so levels stay comparable",                        Policy::fixed, 0, false },
+            { "autoGain",    "AUTO GAIN / AUTO MAKEUP",       "",                                                            Policy::fixed, 0, false },
+            { "mix",         "MIX / PARALLEL",                "held fixed, usually at 100%",                                   Policy::fixed, 0, false },
+        };
+    if (type == saturation)
+        return {
+            { "drive",    "DRIVE / INTENSITY / INPUT",  "how hard it is pushed",                        Policy::grid, 6, true },
+            { "type",     "TYPE / MODE / CHARACTER",    "e.g. Tube / Tape / Even / Odd / Crush",        Policy::allChoices, 0, false },
+            { "tone",     "TONE / TILT / COLOUR",       "",                                             Policy::grid, 3, true },
+            { "bias",     "BIAS / ASYMMETRY",           "",                                             Policy::grid, 3, false },
+            { "quality",  "QUALITY / OVERSAMPLING",     "held at the highest setting",                  Policy::fixed, 0, false },
+            { "mix",      "MIX",                        "held fixed, usually at 100%",                    Policy::fixed, 0, false },
+            { "output",   "OUTPUT / TRIM",              "held fixed",                                   Policy::fixed, 0, false },
+            { "autoGain", "AUTO GAIN",                  "",                                             Policy::fixed, 0, false },
+        };
+    return {
+        { "main",     "MAIN CONTROL", "the control that matters most", Policy::grid, 5, true },
+        { "control2", "CONTROL 2",    "",                              Policy::grid, 4, false },
+        { "control3", "CONTROL 3",    "",                              Policy::grid, 3, false },
+        { "mode",     "MODE / TYPE",  "",                              Policy::allChoices, 0, false },
+        { "control4", "CONTROL 4",    "",                              Policy::grid, 3, false },
+    };
+}
+
+// ======================================================================= job (the saved setup)
+struct RoleSel
+{
+    String key, label;
+    int param = -1;
+    String paramName;
+    std::vector<float> values;   // normalised 0..1
+    bool sweep = false;
+};
+
+struct Job
+{
+    String plugin;
+    int type = other;
+    std::vector<RoleSel> roles;
+    String strategy = "grid";   // grid | random | oneAtATime
+    int randomN = 0, seed = 1, block = 512;
+    std::vector<double> rates { 48000.0 };
+    String stems, out;
+    bool sweeps = true, realtime = false, npy = false;
+    double settleSec = 2.0;
+
+    var toVar() const
+    {
+        auto* o = new DynamicObject();
+        o->setProperty ("tool", String ("smpl-capture ") + kToolVersion);
+        o->setProperty ("plugin", plugin);
+        o->setProperty ("type", typeName (type));
+        Array<var> rs;
+        for (auto& r : roles)
+        {
+            auto* ro = new DynamicObject();
+            ro->setProperty ("role", r.key); ro->setProperty ("label", r.label);
+            ro->setProperty ("param", r.param); ro->setProperty ("paramName", r.paramName);
+            Array<var> vs; for (auto v : r.values) vs.add (num (v, 6));
+            ro->setProperty ("values", vs); ro->setProperty ("sweep", r.sweep);
+            rs.add (var (ro));
+        }
+        o->setProperty ("roles", rs);
+        o->setProperty ("strategy", strategy); o->setProperty ("randomN", randomN); o->setProperty ("seed", seed);
+        Array<var> sr; for (auto r : rates) sr.add (r);
+        o->setProperty ("sampleRates", sr); o->setProperty ("blockSize", block);
+        o->setProperty ("stems", stems); o->setProperty ("out", out);
+        o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
+        o->setProperty ("settleSec", settleSec);
+        return var (o);
+    }
+
+    static Job fromVar (const var& v)
+    {
+        Job j;
+        j.plugin = v["plugin"].toString();
+        const auto t = v["type"].toString();
+        j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
+        if (auto* rs = v["roles"].getArray())
+            for (auto& r : *rs)
+            {
+                RoleSel s; s.key = r["role"].toString(); s.label = r["label"].toString();
+                s.param = (int) r["param"]; s.paramName = r["paramName"].toString(); s.sweep = (bool) r["sweep"];
+                if (auto* vs = r["values"].getArray()) for (auto& x : *vs) s.values.push_back ((float) (double) x);
+                j.roles.push_back (s);
+            }
+        if (v.hasProperty ("strategy")) j.strategy = v["strategy"].toString();
+        j.randomN = (int) v["randomN"]; if (v.hasProperty ("seed")) j.seed = (int) v["seed"];
+        if (v.hasProperty ("blockSize")) j.block = (int) v["blockSize"];
+        if (auto* sr = v["sampleRates"].getArray()) { j.rates.clear(); for (auto& x : *sr) j.rates.push_back ((double) x); }
+        j.stems = v["stems"].toString(); j.out = v["out"].toString();
+        if (v.hasProperty ("sweeps")) j.sweeps = (bool) v["sweeps"];
+        j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"];
+        if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
+        return j;
+    }
+};
+
+// ======================================================================= plug-in hosting
+struct Host
+{
+    AudioPluginFormatManager fm;
+    std::unique_ptr<AudioPluginInstance> inst;
+    PluginDescription desc;
+    int numIn = 0, numOut = 0;
+
+    Host() { addDefaultFormatsToManager (fm); }
+
+    bool load (const String& path, double sr, int block, bool realtime, String& err)
+    {
+        OwnedArray<PluginDescription> found;
+        for (int i = 0; i < fm.getNumFormats(); ++i)
+            fm.getFormat (i)->findAllTypesForFile (found, path);
+        if (found.isEmpty()) { err = "no plug-in found in " + path; return false; }
+        desc = *found[0];
+        inst = fm.createPluginInstance (desc, sr, block, err);
+        if (inst == nullptr) return false;
+
+        // prefer stereo in/out, then mono
+        for (auto set : { AudioChannelSet::stereo(), AudioChannelSet::mono() })
+        {
+            AudioProcessor::BusesLayout l;
+            l.inputBuses.add (set); l.outputBuses.add (set);
+            if (inst->checkBusesLayoutSupported (l) && inst->setBusesLayout (l)) break;
+        }
+        inst->setNonRealtime (! realtime);
+        inst->setRateAndBufferSizeDetails (sr, block);
+        inst->prepareToPlay (sr, block);
+        numIn = inst->getTotalNumInputChannels();
+        numOut = inst->getTotalNumOutputChannels();
+        if (numOut == 0) { err = "the plug-in has no audio outputs"; return false; }
+        return true;
+    }
+
+    const Array<AudioProcessorParameter*>& params() const { return inst->getParameters(); }
+};
+
+static std::vector<File> findInstalledVst3()
+{
+    std::vector<File> out;
+    VST3PluginFormat f;
+    const auto locs = f.getDefaultLocationsToSearch();
+    for (int i = 0; i < locs.getNumPaths(); ++i)
+        for (auto& e : RangedDirectoryIterator (locs[i], true, "*.vst3", File::findFilesAndDirectories))
+        {
+            const auto file = e.getFile();
+            bool nested = false;   // skip files inside another .vst3 bundle
+            for (auto p = file.getParentDirectory(); p != locs[i] && p.getParentDirectory() != p; p = p.getParentDirectory())
+                if (p.hasFileExtension ("vst3")) { nested = true; break; }
+            if (! nested) out.push_back (file);
+        }
+    std::sort (out.begin(), out.end(), [] (const File& a, const File& b) { return a.getFileName().compareIgnoreCase (b.getFileName()) < 0; });
+    return out;
+}
+
+static int choiceCount (AudioProcessorParameter* p);
+static StringArray choiceNames (AudioProcessorParameter* p)
+{
+    auto c = p->getAllValueStrings();
+    if (c.isEmpty())
+        if (const int n = choiceCount (p); n > 0)
+            for (int i = 0; i < n; ++i) c.add (p->getText ((float) i / (float) (n - 1), 32));
+    return c;
+}
+
+static String paramLine (AudioProcessorParameter* p, int idx)
+{
+    String s = String (idx).paddedLeft (' ', 3) + "  " + p->getName (40).paddedRight (' ', 28)
+             + " now " + (p->getCurrentValueAsText() + " " + p->getLabel()).trim();
+    if (p->isDiscrete() && p->getNumSteps() <= 16)
+    {
+        const auto choices = choiceNames (p);
+        if (! choices.isEmpty()) s << "   [" << choices.joinIntoString (" / ") << "]";
+        else s << "   [" << p->getNumSteps() << " steps]";
+    }
+    if (! p->isAutomatable()) s << "   (not automatable)";
+    return s;
+}
+
+static void listParams (Host& h)
+{
+    const auto& ps = h.params();
+    for (int i = 0; i < ps.size(); ++i) say (paramLine (ps[i], i));
+}
+
+static String valueText (AudioProcessorParameter* p, float v) { return (p->getText (v, 32) + " " + p->getLabel()).trim(); }
+
+static int choiceCount (AudioProcessorParameter* p)
+{
+    const int n = p->getNumSteps();
+    return (p->isDiscrete() || p->isBoolean()) && n >= 2 && n <= 64 ? n : 0;
+}
+
+static std::vector<float> evenSteps (int n) { std::vector<float> v; for (int i = 0; i < n; ++i) v.push_back (n == 1 ? 0.5f : (float) i / (float) (n - 1)); return v; }
+
+static std::vector<float> defaultValues (const RoleDef& d, AudioProcessorParameter* p)
+{
+    if (const int n = choiceCount (p); n > 0 && d.policy != Policy::fixed)
+        return evenSteps (n);
+    if (d.policy == Policy::grid) return evenSteps (d.n);
+    if (d.key == "quality") return { 1.0f };
+    if (d.policy == Policy::allChoices) return evenSteps (std::max (2, choiceCount (p)));
+    return { p->getValue() };
+}
+
+// parse the answer to "which values?" (empty = default)
+static bool parseValues (const String& ans, AudioProcessorParameter* p, std::vector<float>& out)
+{
+    auto a = ans.trim();
+    if (a.isEmpty()) return true;
+    out.clear();
+    const auto lower = a.toLowerCase();
+    if (lower.startsWith ("n=") || lower.endsWith ("steps"))
+    {
+        const int n = jlimit (1, 64, lower.retainCharacters ("0123456789").getIntValue());
+        out = evenSteps (n); return true;
+    }
+    if (lower.startsWith ("fixed"))
+    {
+        const auto rest = a.substring (5).trim();
+        const auto ch = choiceNames (p);
+        const int ci = ch.indexOf (rest, true);
+        out = { rest.isEmpty() ? p->getValue() : ci >= 0 ? (float) ci / (float) std::max (1, ch.size() - 1) : jlimit (0.0f, 1.0f, p->getValueForText (rest)) };
+        return true;
+    }
+    if (lower.startsWith ("all") && choiceCount (p) > 0) { out = evenSteps (choiceCount (p)); return true; }
+    const bool norm = lower.startsWith ("norm");
+    if (norm) a = a.fromFirstOccurrenceOf (":", false, false).trim();
+    const auto choices = choiceNames (p);
+    StringArray toks; toks.addTokens (a, ",;", "\"");
+    for (auto t : toks)
+    {
+        t = t.trim();
+        if (t.isEmpty()) continue;
+        float v;
+        if (norm) v = (float) t.getDoubleValue();
+        else if (const int ci = choices.indexOf (t, true); ci >= 0) v = choices.size() > 1 ? (float) ci / (float) (choices.size() - 1) : 0.0f;
+        else v = p->getValueForText (t);
+        out.push_back (jlimit (0.0f, 1.0f, v));
+    }
+    return ! out.empty();
+}
+
+// ======================================================================= test signals
+struct Seg
+{
+    String id, kind;
+    int64 start = 0, len = 0;          // in the stimulus
+    int64 aStart = 0, aLen = 0;        // analysis window (absolute)
+    double freq = 0, freq2 = 0, level = 0, high = 0;
+    int64 tUp = 0, tDown = 0;          // step-response edges (absolute)
+    String stimSplit = "train", file;
+};
+
+struct Stim
+{
+    double sr = 48000;
+    std::vector<float> x;
+    std::vector<Seg> segs;
+    Random rng;
+    double phase = 0;
+
+    explicit Stim (double rate, int seed) : sr (rate), rng (seed) {}
+    int64 now() const { return (int64) x.size(); }
+    int64 smp (double sec) const { return (int64) std::llround (sec * sr); }
+
+    Seg& addSeg (const String& kind, int64 start, int64 len)
+    {
+        Seg s; s.kind = kind; s.start = start; s.len = len; s.aStart = start; s.aLen = len;
+        s.id = kind + "_" + String (segs.size()).paddedLeft ('0', 3);
+        segs.push_back (s);
+        return segs.back();
+    }
+    void silence (double sec, const String& kind = {})
+    {
+        const auto s = now(); x.resize ((size_t) (s + smp (sec)), 0.0f);
+        if (kind.isNotEmpty()) { auto& g = addSeg (kind, s, smp (sec)); g.level = -200; }
+        phase = 0;
+    }
+    // sine at a peak level with continuous phase; short ramps from the previous level
+    void sineRun (double f, double fromDb, double toDb, int64 n, double rampSec = 0.002)
+    {
+        const double a0 = fromDb < -150 ? 0 : std::pow (10.0, fromDb / 20), a1 = std::pow (10.0, toDb / 20);
+        const int64 nr = std::min<int64> (n, smp (rampSec));
+        for (int64 i = 0; i < n; ++i)
+        {
+            const double a = i < nr ? a0 + (a1 - a0) * 0.5 * (1 - std::cos (kPi * (double) i / (double) nr)) : a1;
+            x.push_back ((float) (a * std::sin (phase)));
+            phase += 2 * kPi * f / sr; if (phase > 2 * kPi) phase -= 2 * kPi;
+        }
+    }
+    // level staircase: one segment per step, analysed over the last 60 % of the step
+    void staircase (double f, double fromDb, double toDb, double stepDb, double stepSec, const String& kind)
+    {
+        double prev = -200;
+        const int n = (int) std::floor (std::abs (toDb - fromDb) / stepDb + 1e-9) + 1;
+        for (int i = 0; i < n; ++i)
+        {
+            const double L = fromDb + (toDb > fromDb ? 1 : -1) * stepDb * i;
+            const auto s = now(), len = smp (stepSec);
+            sineRun (f, prev, L, len, prev < -150 ? 0.005 : 0.002);
+            auto& g = addSeg (kind, s, len); g.freq = f; g.level = L;
+            g.aStart = s + (int64) (len * 0.4); g.aLen = len - (int64) (len * 0.4);
+            prev = L;
+        }
+    }
+    // isolated tone with fades, analysed over its steady middle
+    void tone (double f, double L, double sec, const String& kind = "tone")
+    {
+        const auto s = now(), len = smp (sec), fade = smp (0.005);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double w = i < fade ? 0.5 * (1 - std::cos (kPi * (double) i / (double) fade))
+                           : i > len - fade ? 0.5 * (1 - std::cos (kPi * (double) (len - i) / (double) fade)) : 1.0;
+            x.push_back ((float) (w * std::pow (10.0, L / 20) * std::sin (2 * kPi * f * (double) i / sr)));
+        }
+        auto& g = addSeg (kind, s, len); g.freq = f; g.level = L;
+        const int64 settle = std::max<int64> (smp (0.1), len - smp (0.3));
+        g.aStart = s + settle; g.aLen = std::max<int64> (1, len - settle - fade);
+        phase = 0;
+    }
+    // level step: low -> high -> low, measures attack (up) and release (down)
+    void stepResponse (double f, double low, double high, double lowSec, double highSec, double tailSec)
+    {
+        const auto s = now();
+        sineRun (f, -200, low, smp (lowSec), 0.005);
+        const auto up = now();
+        sineRun (f, low, high, smp (highSec), 0.0005);
+        const auto down = now();
+        sineRun (f, high, low, smp (tailSec), 0.0005);
+        x.push_back (0); phase = 0;
+        auto& g = addSeg ("step_response", s, now() - s);
+        g.freq = f; g.level = low; g.high = high; g.tUp = up; g.tDown = down;
+    }
+    void sweep (double f0, double f1, double L, double sec)
+    {
+        // precondition: pink noise at the sweep's RMS level, so slow detectors / auto-gain have settled when the sweep starts
+        {
+            const auto p0 = now(), pl = smp (1.5), pf = smp (0.01);
+            auto v = pink (pl);
+            for (int64 i = 0; i < pl; ++i)
+            {
+                const double w = i < pf ? (double) i / (double) pf : i > pl - pf ? (double) (pl - i) / (double) pf : 1.0;
+                x.push_back ((float) (w * v[(size_t) i] * std::pow (10.0, (L - 3.01) / 20)));
+            }
+            auto& g = addSeg ("precondition", p0, pl); g.level = L - 3.01;
+        }
+        const auto s = now(), len = smp (sec), fade = smp (0.01);
+        const double k = std::log (f1 / f0), T = sec;
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double t = (double) i / sr;
+            const double w = i < fade ? 0.5 * (1 - std::cos (kPi * (double) i / (double) fade))
+                           : i > len - fade ? 0.5 * (1 - std::cos (kPi * (double) (len - i) / (double) fade)) : 1.0;
+            x.push_back ((float) (w * std::pow (10.0, L / 20) * std::sin (2 * kPi * f0 * T / k * (std::exp (t * k / T) - 1))));
+        }
+        auto& g = addSeg ("sweep", s, len); g.freq = f0; g.freq2 = f1; g.level = L;
+    }
+    void twoTone (double f1, double f2, double ratioDb, double L, double sec, const String& kind)
+    {
+        // peak level of the sum = L
+        const double r = std::pow (10.0, -ratioDb / 20), a = std::pow (10.0, L / 20) / (1 + r);
+        const auto s = now(), len = smp (sec), fade = smp (0.01);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double w = i < fade ? 0.5 * (1 - std::cos (kPi * (double) i / (double) fade))
+                           : i > len - fade ? 0.5 * (1 - std::cos (kPi * (double) (len - i) / (double) fade)) : 1.0;
+            const double t = (double) i / sr;
+            x.push_back ((float) (w * a * (std::sin (2 * kPi * f1 * t) + r * std::sin (2 * kPi * f2 * t))));
+        }
+        auto& g = addSeg (kind, s, len); g.freq = f1; g.freq2 = f2; g.level = L;
+        g.aStart = s + smp (0.2); g.aLen = len - smp (0.3);
+    }
+    // pink noise (Paul Kellet filter) at an RMS level
+    std::vector<float> pink (int64 n)
+    {
+        std::vector<float> v ((size_t) n);
+        double b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, e = 0;
+        for (auto& y : v)
+        {
+            const double w = rng.nextDouble() * 2 - 1;
+            b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520;
+            b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980;
+            y = (float) (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362); b6 = w * 0.115926;
+            e += (double) y * y;
+        }
+        const double g = 1.0 / std::sqrt (e / (double) n + 1e-20);
+        for (auto& y : v) y = (float) (y * g);
+        return v;
+    }
+    void pinkLevel (double L, double sec)
+    {
+        const auto s = now(), len = smp (sec), fade = smp (0.01);
+        auto v = pink (len);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double w = i < fade ? (double) i / (double) fade : i > len - fade ? (double) (len - i) / (double) fade : 1.0;
+            x.push_back ((float) (w * v[(size_t) i] * std::pow (10.0, L / 20)));
+        }
+        auto& g = addSeg ("pink", s, len); g.level = L;
+        g.aStart = s + smp (0.5); g.aLen = len - smp (0.6);
+    }
+    void bursts (double L, double onSec, double offSec, double sec)
+    {
+        const auto s = now(), len = smp (sec), on = smp (onSec), per = smp (onSec + offSec), fade = smp (0.002);
+        auto v = pink (len);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const int64 p = i % per;
+            const double w = p >= on ? 0 : p < fade ? (double) p / (double) fade : p > on - fade ? (double) (on - p) / (double) fade : 1.0;
+            x.push_back ((float) (w * v[(size_t) i] * std::pow (10.0, L / 20)));
+        }
+        auto& g = addSeg ("bursts", s, len); g.level = L; g.freq = 1.0 / (onSec + offSec);
+    }
+    // kick-like hits: decaying 55 Hz sine plus a short click, peak level L
+    void transients (double L, double everySec, double sec)
+    {
+        const auto s = now(), len = smp (sec), per = smp (everySec);
+        std::vector<double> v ((size_t) len, 0.0);
+        double pk = 0;
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double t = (double) (i % per) / sr;
+            const double y = std::exp (-t / 0.12) * std::sin (2 * kPi * 55 * t * (1 + 1.5 * std::exp (-t / 0.02)))
+                           + 0.6 * std::exp (-t / 0.002) * (rng.nextDouble() * 2 - 1);
+            v[(size_t) i] = y; pk = std::max (pk, std::abs (y));
+        }
+        for (auto y : v) x.push_back ((float) (y / pk * std::pow (10.0, L / 20)));
+        auto& g = addSeg ("transients", s, len); g.level = L; g.freq = 1.0 / everySec;
+    }
+    void stem (const std::vector<float>& v, const String& name, const String& split)
+    {
+        const auto s = now();
+        x.insert (x.end(), v.begin(), v.end());
+        auto& g = addSeg ("stem", s, (int64) v.size()); g.file = name; g.stimSplit = split;
+        g.level = db (std::sqrt (std::inner_product (v.begin(), v.end(), v.begin(), 0.0) / std::max<size_t> (1, v.size())));
+    }
+};
+
+static std::vector<std::pair<String, std::vector<float>>> loadStems (const String& dir, double sr, double maxSec)
+{
+    std::vector<std::pair<String, std::vector<float>>> out;
+    if (dir.isEmpty()) return out;
+    AudioFormatManager afm; afm.registerBasicFormats();
+    Array<File> files = File (dir).findChildFiles (File::findFiles, false, "*.wav;*.flac;*.aif;*.aiff");
+    files.sort();
+    for (auto& f : files)
+    {
+        std::unique_ptr<AudioFormatReader> r (afm.createReaderFor (f));
+        if (r == nullptr) continue;
+        const int64 n = std::min<int64> (r->lengthInSamples, (int64) (maxSec * r->sampleRate));
+        AudioBuffer<float> b ((int) r->numChannels, (int) n);
+        r->read (&b, 0, (int) n, 0, true, true);
+        std::vector<float> mono ((size_t) n, 0.0f);
+        for (int c = 0; c < b.getNumChannels(); ++c)
+            for (int64 i = 0; i < n; ++i) mono[(size_t) i] += b.getSample (c, (int) i) / (float) b.getNumChannels();
+        if (std::abs (r->sampleRate - sr) > 0.5)
+        {
+            const double ratio = r->sampleRate / sr;
+            std::vector<float> rs ((size_t) ((double) n / ratio));
+            LagrangeInterpolator li;
+            li.process (ratio, mono.data(), rs.data(), (int) rs.size());
+            mono = rs;
+        }
+        out.push_back ({ f.getFileName(), mono });
+    }
+    return out;
+}
+
+static Stim makeBattery (int type, double sr, int seed, const std::vector<std::pair<String, std::vector<float>>>& stems)
+{
+    Stim s (sr, seed);
+    s.silence (1.0, "silence");
+    if (type == compression)
+    {
+        s.staircase (1000, -60, 0, 2, 0.5, "static_step");
+        s.staircase (1000, 0, -60, 6, 0.5, "static_step_down");
+        s.silence (1.0);
+        for (double hi : { -24.0, -12.0, 0.0 }) { s.stepResponse (1000, -40, hi, 1.5, 1.5, 4.0); s.silence (0.5); }
+        s.staircase (100, -48, 0, 4, 0.4, "static_step");
+        s.silence (0.5);
+        s.staircase (5000, -48, 0, 4, 0.4, "static_step");
+        s.silence (0.5);
+        s.bursts (-12, 0.05, 0.15, 3.0);
+        s.silence (0.5);
+        s.transients (-6, 0.5, 3.0);
+        s.silence (0.5);
+        for (double L : { -36.0, -24.0, -12.0 }) s.pinkLevel (L, 2.0);
+    }
+    else if (type == saturation)
+    {
+        for (double f : { 100.0, 300.0, 1000.0, 3000.0 })
+            for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) s.tone (f, L, 0.4);
+        for (double f : { 7000.0, 11000.0, 15000.0 })
+            for (double L : { -6.0, 0.0 }) if (f * 1.05 < sr / 2) s.tone (f, L, 0.4, "tone_high");
+        s.silence (0.3);
+        for (double L : { -24.0, -6.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (0.3); }
+        for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
+        for (double L : { -12.0, -3.0 }) if (20000 < sr * 0.47) s.twoTone (19000, 20000, 0, L, 1.0, "imd_ccif");
+        for (double L : { -30.0, -18.0, -6.0 }) s.pinkLevel (L, 2.0);
+        s.transients (-6, 0.5, 2.0);
+        s.silence (0.5);
+        s.stepResponse (1000, -30, -6, 1.0, 1.5, 2.5);
+    }
+    else
+    {
+        s.staircase (1000, -60, 0, 3, 0.4, "static_step");
+        s.silence (0.5);
+        for (double L : { -18.0, -6.0 }) s.tone (1000, L, 0.5);
+        for (double L : { -24.0, -6.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (0.3); }
+        for (double L : { -24.0, -12.0 }) s.pinkLevel (L, 2.0);
+        s.stepResponse (1000, -40, -12, 1.5, 1.5, 3.0);
+        s.silence (0.5);
+        s.twoTone (60, 7000, 12, -12, 1.0, "imd_smpte");
+        s.transients (-6, 0.5, 2.0);
+    }
+    // real material, split by file so the same audio never lands in two sets
+    Random r (seed + 7);
+    for (auto& [name, v] : stems)
+    {
+        const double u = r.nextDouble();
+        s.silence (0.5);
+        s.stem (v, name, u < 0.7 ? "train" : u < 0.85 ? "val" : "test");
+    }
+    s.silence (1.5, "tail");
+    return s;
+}
+
+// programme-like signal for parameter sweeps: pink noise at changing levels (or the stems)
+static Stim makeSweepStim (double sr, int seed, double sec, const std::vector<std::pair<String, std::vector<float>>>& stems)
+{
+    Stim s (sr, seed + 3);
+    if (! stems.empty())
+    {
+        while ((double) s.now() < sec * sr)
+            for (auto& [n, v] : stems) { s.x.insert (s.x.end(), v.begin(), v.end()); if ((double) s.now() >= sec * sr) break; }
+        s.x.resize ((size_t) s.smp (sec));
+    }
+    else
+    {
+        auto v = s.pink (s.smp (sec));
+        double L = -18, t = 0;
+        const int64 fade = s.smp (0.02);
+        double gPrev = std::pow (10.0, L / 20);
+        int64 i = 0;
+        while (i < (int64) v.size())
+        {
+            const double dur = 0.4 + s.rng.nextDouble() * 1.6;
+            L = -36 + s.rng.nextDouble() * 30;
+            const double g = std::pow (10.0, L / 20);
+            const int64 n = std::min<int64> (s.smp (dur), (int64) v.size() - i);
+            for (int64 k = 0; k < n; ++k)
+            {
+                const double gg = k < fade ? gPrev + (g - gPrev) * (double) k / (double) fade : g;
+                v[(size_t) (i + k)] = (float) (v[(size_t) (i + k)] * gg);
+            }
+            i += n; gPrev = g; t += dur;
+        }
+        s.x = v;
+    }
+    s.addSeg ("program", 0, s.now());
+    return s;
+}
+
+// ======================================================================= measurements
+struct Spectrum
+{
+    std::vector<float> pow;   // power per bin
+    double df = 1;
+};
+
+static Spectrum spectrumOf (const float* x, int64 n, double sr, bool window)
+{
+    int order = 1; while ((int64) 1 << order < n) ++order;
+    order = std::min (order, 20);
+    const int N = 1 << order;
+    std::vector<float> buf ((size_t) N * 2, 0.0f);
+    const int64 m = std::min<int64> (n, N);
+    double wsum = 0;
+    for (int64 i = 0; i < m; ++i)
+    {
+        double w = 1;
+        if (window)   // 4-term Blackman-Harris
+        {
+            const double t = 2 * kPi * (double) i / (double) (m - 1);
+            w = 0.35875 - 0.48829 * std::cos (t) + 0.14128 * std::cos (2 * t) - 0.01168 * std::cos (3 * t);
+        }
+        buf[(size_t) i] = (float) (x[i] * w); wsum += w;
+    }
+    dsp::FFT fft (order);
+    fft.performFrequencyOnlyForwardTransform (buf.data());
+    Spectrum s; s.df = sr / N; s.pow.resize ((size_t) N / 2 + 1);
+    const double norm = 2.0 / wsum;
+    for (int k = 0; k <= N / 2; ++k) { const double a = buf[(size_t) k] * norm; s.pow[(size_t) k] = (float) (a * a * 0.5); }
+    return s;
+}
+
+static double bandPow (const Spectrum& s, double f, int halfBins)
+{
+    const int c = (int) std::llround (f / s.df);
+    double p = 0;
+    for (int k = std::max (0, c - halfBins); k <= std::min ((int) s.pow.size() - 1, c + halfBins); ++k) p += s.pow[(size_t) k];
+    return p;
+}
+
+static const std::vector<double>& thirdOctaves()
+{
+    static std::vector<double> f = [] { std::vector<double> v; for (int i = -17; i <= 13; ++i) v.push_back (1000 * std::pow (2.0, i / 3.0)); return v; }();
+    return f;
+}
+
+// output/input power ratio in 1/3-octave bands (dB); null where the input has no energy
+static Array<var> bandRatio (const Spectrum& in, const Spectrum& out, double lo, double hi)
+{
+    Array<var> r;
+    for (double fc : thirdOctaves())
+    {
+        if (fc < lo || fc > hi) { r.add (var()); continue; }
+        const double f0 = fc * std::pow (2.0, -1.0 / 6), f1 = fc * std::pow (2.0, 1.0 / 6);
+        double pi = 0, po = 0;
+        for (int k = (int) std::ceil (f0 / in.df); k <= (int) std::floor (f1 / in.df) && k < (int) in.pow.size(); ++k) { pi += in.pow[(size_t) k]; po += out.pow[(size_t) k]; }
+        r.add (pi > 1e-14 ? num (pdb (po / pi), 2) : var());
+    }
+    return r;
+}
+
+static void harmonics (DynamicObject& o, const float* y, int64 n, double f, double sr)
+{
+    const auto s = spectrumOf (y, std::min<int64> (n, 16384), sr, true);
+    const double p1 = bandPow (s, f, 4);
+    if (p1 < 1e-16) return;
+    Array<var> h;
+    double pe = 0, po = 0, ph = p1;
+    for (int k = 2; k <= 10; ++k)
+    {
+        if (k * f > sr / 2 - 4 * s.df) { h.add (var()); continue; }
+        const double pk = bandPow (s, k * f, 4);
+        h.add (num (pdb (pk / p1), 1));
+        (k % 2 == 0 ? pe : po) += pk; ph += pk;
+    }
+    double total = 0;
+    for (size_t k = (size_t) std::ceil (15 / s.df); k < s.pow.size(); ++k) total += s.pow[k];
+    o.setProperty ("h2_h10_db", h);
+    o.setProperty ("thd_pct", num (100 * std::sqrt ((pe + po) / p1), 4));
+    o.setProperty ("even_odd_db", pe > 0 && po > 0 ? num (pdb (pe / po), 1) : var());
+    o.setProperty ("nonharmonic_db", num (pdb (std::max (0.0, total - ph) / p1), 1));   // aliasing + noise, relative to the fundamental
+}
+
+// 1 ms gain envelope: output minus input level over 2 ms windows (NaN where the input is silent)
+static std::vector<float> gainEnvelope (const std::vector<float>& in, const std::vector<float>& out, double sr)
+{
+    const int hop = std::max (1, (int) std::llround (sr * 0.001)), win = 2 * hop;
+    std::vector<float> g;
+    for (size_t i = 0; i + (size_t) win <= in.size(); i += (size_t) hop)
+    {
+        double ei = 0, eo = 0;
+        for (int k = 0; k < win; ++k) { ei += (double) in[i + (size_t) k] * in[i + (size_t) k]; eo += (double) out[i + (size_t) k] * out[i + (size_t) k]; }
+        g.push_back (ei / win < 1e-9 ? std::numeric_limits<float>::quiet_NaN() : (float) pdb (eo / std::max (ei, 1e-30)));
+    }
+    return g;
+}
+
+static double meanOver (const std::vector<float>& g, int64 a, int64 b)
+{
+    double s = 0; int n = 0;
+    for (int64 i = std::max<int64> (0, a); i < std::min<int64> ((int64) g.size(), b); ++i) if (std::isfinite (g[(size_t) i])) { s += g[(size_t) i]; ++n; }
+    return n ? s / n : std::numeric_limits<double>::quiet_NaN();
+}
+
+// time for the gain to move 10 % and 90 % of the way from 'from' to 'to', starting at index t0 (1 ms steps)
+static void edgeTimes (DynamicObject& o, const String& name, const std::vector<float>& g, int64 t0, int64 t1, double from, double to)
+{
+    const double d = to - from;
+    if (! std::isfinite (d) || std::abs (d) < 0.5) { o.setProperty (name + "_ms", var()); o.setProperty (name + "_note", "gain changed by less than 0.5 dB"); return; }
+    int64 i10 = -1, i90 = -1;
+    double over = 0;
+    for (int64 i = t0; i < std::min<int64> (t1, (int64) g.size()); ++i)
+    {
+        if (! std::isfinite (g[(size_t) i])) continue;
+        const double fr = (g[(size_t) i] - from) / d;
+        if (i10 < 0 && fr >= 0.1) i10 = i;
+        if (i90 < 0 && fr >= 0.9) i90 = i;
+        over = std::max (over, (fr - 1) * std::abs (d));
+    }
+    o.setProperty (name + "_ms", i90 >= 0 ? num ((double) (i90 - t0), 0) : var());
+    if (i90 >= 0 && i90 - t0 <= 1) o.setProperty (name + "_note", "at or below the 1 ms envelope resolution");
+    o.setProperty (name + "_10_90_ms", i10 >= 0 && i90 >= 0 ? num ((double) (i90 - i10), 0) : var());
+    o.setProperty (name + "_overshoot_db", num (over, 2));
+}
+
+struct KWeight   // ITU-R BS.1770 K-weighting
+{
+    double b[2][3] {}, a[2][3] {}, z[2][2] {};
+    explicit KWeight (double fs)
+    {
+        double K = std::tan (kPi * 1681.974450955533 / fs), Q = 0.7071752369554196;
+        const double Vh = std::pow (10.0, 3.999843853973347 / 20), Vb = std::pow (Vh, 0.4996667741545416), a0 = 1 + K / Q + K * K;
+        b[0][0] = (Vh + Vb * K / Q + K * K) / a0; b[0][1] = 2 * (K * K - Vh) / a0; b[0][2] = (Vh - Vb * K / Q + K * K) / a0;
+        a[0][1] = 2 * (K * K - 1) / a0; a[0][2] = (1 - K / Q + K * K) / a0;
+        K = std::tan (kPi * 38.13547087602444 / fs); Q = 0.5003270373238773;
+        const double d = 1 + K / Q + K * K;
+        b[1][0] = 1; b[1][1] = -2; b[1][2] = 1; a[1][1] = 2 * (K * K - 1) / d; a[1][2] = (1 - K / Q + K * K) / d;
+    }
+    double operator() (double x)
+    {
+        for (int s = 0; s < 2; ++s)
+        {
+            const double y = b[s][0] * x + z[s][0];
+            z[s][0] = b[s][1] * x - a[s][1] * y + z[s][1];
+            z[s][1] = b[s][2] * x - a[s][2] * y;
+            x = y;
+        }
+        return x;
+    }
+};
+
+// integrated loudness with the absolute -70 LUFS gate (400 ms blocks, 75 % overlap)
+static double lufs (const std::vector<float>& x, double sr)
+{
+    KWeight k (sr);
+    std::vector<double> y (x.size());
+    for (size_t i = 0; i < x.size(); ++i) y[i] = k (x[i]);
+    const size_t blk = (size_t) (0.4 * sr), hop = blk / 4;
+    double s = 0; int n = 0;
+    for (size_t i = 0; i + blk <= y.size(); i += hop)
+    {
+        double e = 0; for (size_t j = i; j < i + blk; ++j) e += y[j] * y[j];
+        e /= (double) blk;
+        if (-0.691 + pdb (e) > -70) { s += e; ++n; }
+    }
+    return n ? -0.691 + pdb (s / n) : std::numeric_limits<double>::quiet_NaN();
+}
+
+static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::vector<float>& out, const std::vector<float>& genv, double sr)
+{
+    auto* o = new DynamicObject();
+    const float* xi = in.data() + sg.aStart;
+    const float* yo = out.data() + sg.aStart;
+    const int64 n = sg.aLen;
+    double ei = 0, eo = 0, pi = 0, po = 0, dc = 0;
+    for (int64 i = 0; i < n; ++i)
+    {
+        ei += (double) xi[i] * xi[i]; eo += (double) yo[i] * yo[i];
+        pi = std::max (pi, (double) std::abs (xi[i])); po = std::max (po, (double) std::abs (yo[i])); dc += yo[i];
+    }
+    const double ri = std::sqrt (ei / std::max<int64> (1, n)), ro = std::sqrt (eo / std::max<int64> (1, n));
+    o->setProperty ("in_rms_db", num (db (ri), 2));
+    o->setProperty ("out_rms_db", num (db (ro), 2));
+    o->setProperty ("out_peak_db", num (db (po), 2));
+    if (ri > 1e-7)
+    {
+        o->setProperty ("gain_db", num (db (ro / ri), 2));
+        o->setProperty ("in_crest_db", num (db (pi / ri), 2));
+        o->setProperty ("out_crest_db", num (db (po / std::max (ro, 1e-12)), 2));
+    }
+    o->setProperty ("out_dc", num (dc / std::max<int64> (1, n), 6));
+
+    const auto& k = sg.kind;
+    if (k.startsWith ("static_step") || k.startsWith ("tone"))
+    {
+        o->setProperty ("out_level_db", num (sg.level + db (ro / std::max (ri, 1e-12)), 2));   // output level of an input at 'level' dBFS peak
+        harmonics (*o, yo, n, sg.freq, sr);
+    }
+    else if (k == "step_response")
+    {
+        const double ms = sr / 1000;
+        const int64 up = (int64) ((double) sg.tUp / ms), dn = (int64) ((double) sg.tDown / ms), end = (int64) ((double) (sg.start + sg.len) / ms);
+        const double gLow = meanOver (genv, up - 300, up - 20), gHigh = meanOver (genv, dn - 300, dn - 20);
+        const double gEnd = meanOver (genv, end - 300, end - 20), gPrev = meanOver (genv, end - 600, end - 300);
+        o->setProperty ("gain_low_db", num (gLow, 2));
+        o->setProperty ("gain_high_db", num (gHigh, 2));
+        o->setProperty ("gain_after_db", num (gEnd, 2));
+        edgeTimes (*o, "attack", genv, up, dn, gLow, gHigh);
+        edgeTimes (*o, "release", genv, dn, end, gHigh, gEnd);
+        o->setProperty ("release_incomplete", std::isfinite (gEnd) && std::isfinite (gPrev) && std::abs (gEnd - gPrev) > 0.3);
+        o->setProperty ("high_db", sg.high);
+    }
+    else if (k == "sweep" || k == "pink" || k == "stem" || k == "program")
+    {
+        const auto si = spectrumOf (xi, n, sr, false), so = spectrumOf (yo, n, sr, false);
+        o->setProperty ("third_octave_hz", [] { Array<var> a; for (double f : thirdOctaves()) a.add (num (f, 1)); return a; }());
+        o->setProperty (k == "sweep" ? "response_db" : "tone_db", bandRatio (si, so, k == "sweep" ? sg.freq * 1.2 : 20, k == "sweep" ? sg.freq2 / 1.2 : sr * 0.45));
+    }
+    else if (k == "imd_smpte")
+    {
+        const auto s = spectrumOf (yo, std::min<int64> (n, 32768), sr, true);
+        const double p2 = bandPow (s, sg.freq2, 3);
+        double side = 0;
+        for (int m = 1; m <= 4; ++m) side += bandPow (s, sg.freq2 - m * sg.freq, 3) + bandPow (s, sg.freq2 + m * sg.freq, 3);
+        o->setProperty ("imd_pct", p2 > 0 ? num (100 * std::sqrt (side / p2), 4) : var());
+    }
+    else if (k == "imd_ccif")
+    {
+        const auto s = spectrumOf (yo, std::min<int64> (n, 32768), sr, true);
+        const double pt = bandPow (s, sg.freq, 3) + bandPow (s, sg.freq2, 3);
+        const double d2 = bandPow (s, sg.freq2 - sg.freq, 3);
+        const double d3 = bandPow (s, 2 * sg.freq - sg.freq2, 3) + (2 * sg.freq2 - sg.freq < sr / 2 ? bandPow (s, 2 * sg.freq2 - sg.freq, 3) : 0);
+        o->setProperty ("d2_db", pt > 0 ? num (pdb (d2 / pt), 1) : var());
+        o->setProperty ("d3_db", pt > 0 ? num (pdb (d3 / pt), 1) : var());
+    }
+    else if (k == "transients")
+    {
+        const int64 per = (int64) (sr / sg.freq);
+        double gp = 0, gs = 0; int c = 0;
+        for (int64 s = sg.start; s + per <= sg.start + sg.len; s += per)
+        {
+            double a = 0, b = 0, e1 = 0, e2 = 0;
+            for (int64 i = s; i < s + per; ++i) { a = std::max (a, (double) std::abs (in[(size_t) i])); b = std::max (b, (double) std::abs (out[(size_t) i])); }
+            for (int64 i = s + (int64) (0.08 * sr); i < s + (int64) (0.2 * sr); ++i) { e1 += (double) in[(size_t) i] * in[(size_t) i]; e2 += (double) out[(size_t) i] * out[(size_t) i]; }
+            gp += db (b / std::max (a, 1e-12)); gs += pdb (e2 / std::max (e1, 1e-24)); ++c;
+        }
+        if (c) { o->setProperty ("peak_gain_db", num (gp / c, 2)); o->setProperty ("body_gain_db", num (gs / c, 2)); }
+    }
+    return var (o);
+}
+
+// ======================================================================= writers
+static bool writeFlac (const File& f, const std::vector<const float*>& ch, int64 n, double sr, double& gainDb)
+{
+    double pk = 0;
+    for (auto* c : ch) for (int64 i = 0; i < n; ++i) pk = std::max (pk, (double) std::abs (c[i]));
+    const double g = pk > 0.999 ? 0.999 / pk : 1.0;   // never clip: scale and record it
+    gainDb = db (g);
+    f.deleteFile();
+    std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (f);
+    FlacAudioFormat flac;
+    auto w = flac.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels ((int) ch.size()).withBitsPerSample (24));
+    if (w == nullptr) return false;
+    AudioBuffer<float> b ((int) ch.size(), 65536);
+    for (int64 p = 0; p < n; p += 65536)
+    {
+        const int m = (int) std::min<int64> (65536, n - p);
+        for (int c = 0; c < (int) ch.size(); ++c)
+            for (int i = 0; i < m; ++i) b.setSample (c, i, (float) (ch[(size_t) c][p + i] * g));
+        w->writeFromAudioSampleBuffer (b, 0, m);
+    }
+    return true;
+}
+
+static void writeNpy (const File& f, const float* x, int64 n, int cols = 1)
+{
+    String hdr = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + String (n / cols) + (cols > 1 ? ", " + String (cols) + ")" : ",)") + ", }";
+    while ((10 + hdr.length() + 1) % 64 != 0) hdr << " ";
+    hdr << "\n";
+    f.deleteFile();
+    FileOutputStream os (f);
+    const char magic[] = { (char) 0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0 };
+    os.write (magic, 8);
+    os.writeShort ((short) hdr.length());
+    os.write (hdr.toRawUTF8(), (size_t) hdr.length());
+    os.write (x, (size_t) n * sizeof (float));
+}
+
+static String json1 (const var& v) { return JSON::toString (v, true, 6); }
+
+// ======================================================================= rendering
+struct Render
+{
+    std::vector<std::vector<float>> out;   // per output channel, latency-aligned, same length as the stimulus
+    int latency = 0;
+    bool finite = true;
+};
+
+static Render renderTake (Host& h, const std::vector<float>& x, const std::vector<std::pair<AudioProcessorParameter*, float>>& set,
+                          AudioProcessorParameter* moving, const std::vector<float>* moveCurve, int block, double sr, double settleSec)
+{
+    auto& p = *h.inst;
+    p.reset();
+    for (auto& [prm, v] : set) prm->setValue (v);
+    const int nch = std::max (h.numIn, h.numOut);
+    AudioBuffer<float> buf (nch, block);
+    MidiBuffer midi;
+    // settle: silence while parameter smoothing and detectors come to rest
+    for (int64 i = 0; i < (int64) (settleSec * sr); i += block) { buf.clear(); p.processBlock (buf, midi); midi.clear(); }
+    Render r;
+    r.latency = p.getLatencySamples();
+    const int64 n = (int64) x.size(), total = n + r.latency;
+    r.out.assign ((size_t) h.numOut, std::vector<float> ((size_t) n, 0.0f));
+    const int mb = moving != nullptr ? std::min (block, 32) : block;   // finer blocks while a parameter moves
+    for (int64 pos = 0; pos < total; pos += mb)
+    {
+        const int m = (int) std::min<int64> (mb, total - pos);
+        if (moving != nullptr && pos < n) moving->setValue ((*moveCurve)[(size_t) pos]);
+        AudioBuffer<float> b (buf.getArrayOfWritePointers(), nch, m);
+        b.clear();
+        for (int c = 0; c < h.numIn; ++c)
+            for (int i = 0; i < m; ++i) b.setSample (c, i, pos + i < n ? x[(size_t) (pos + i)] : 0.0f);
+        p.processBlock (b, midi); midi.clear();
+        for (int c = 0; c < h.numOut; ++c)
+            for (int i = 0; i < m; ++i)
+            {
+                const int64 t = pos + i - r.latency;
+                if (t >= 0 && t < n) { const float v = b.getSample (c, i); if (! std::isfinite (v)) r.finite = false; r.out[(size_t) c][(size_t) t] = v; }
+            }
+    }
+    return r;
+}
+
+// ======================================================================= report
+static String svgPlot (const String& title, const String& xl, const String& yl, double x0, double x1, double y0, double y1,
+                       const std::vector<std::pair<String, std::vector<std::pair<double, double>>>>& series, bool logX, bool diag)
+{
+    const int W = 560, H = 320, L = 52, R = 12, T = 28, B = 40;
+    auto X = [&] (double v) { return L + (W - L - R) * (logX ? std::log (v / x0) / std::log (x1 / x0) : (v - x0) / (x1 - x0)); };
+    auto Y = [&] (double v) { return T + (H - T - B) * (1 - (v - y0) / (y1 - y0)); };
+    String s;
+    s << "<svg viewBox='0 0 " << W << " " << H << "' class='plot'><text x='" << L << "' y='18' class='t'>" << title << "</text>";
+    const int ny = (y1 - y0) <= 10 ? (int) std::round (y1 - y0) : 6;
+    for (int i = 0; i <= ny; ++i)
+    {
+        const double v = y0 + (y1 - y0) * i / ny;
+        s << "<line x1='" << L << "' x2='" << W - R << "' y1='" << Y (v) << "' y2='" << Y (v) << "' class='g'/><text x='" << L - 6 << "' y='" << Y (v) + 4 << "' class='a' text-anchor='end'>" << (std::abs (v - std::round (v)) < 1e-6 ? String (roundToInt (v)) : String (v, 1)) << "</text>";
+    }
+    std::vector<double> ticks;
+    if (logX) { for (double f : { 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0 }) if (f >= x0 && f <= x1) ticks.push_back (f); }
+    else for (int i = 0; i <= 6; ++i) ticks.push_back (x0 + (x1 - x0) * i / 6);
+    for (double v : ticks)
+        s << "<line y1='" << T << "' y2='" << H - B << "' x1='" << X (v) << "' x2='" << X (v) << "' class='g'/><text x='" << X (v) << "' y='" << H - B + 14 << "' class='a' text-anchor='middle'>"
+          << (logX && v >= 1000 ? String (v / 1000, 0) + "k" : String (v, 0)) << "</text>";
+    s << "<text x='" << (L + W - R) / 2 << "' y='" << H - 6 << "' class='a' text-anchor='middle'>" << xl << "</text>";
+    s << "<text x='12' y='" << (T + H - B) / 2 << "' class='a' transform='rotate(-90 12 " << (T + H - B) / 2 << ")' text-anchor='middle'>" << yl << "</text>";
+    if (diag) s << "<line x1='" << X (std::max (x0, y0)) << "' y1='" << Y (std::max (x0, y0)) << "' x2='" << X (std::min (x1, y1)) << "' y2='" << Y (std::min (x1, y1)) << "' class='d'/>";
+    for (size_t k = 0; k < series.size(); ++k)
+    {
+        String pts;
+        for (auto& [a, b] : series[k].second) if (std::isfinite (b)) pts << String (X (a), 1) << "," << String (Y (jlimit (y0, y1, b)), 1) << " ";
+        const int hue = (int) (k * 360 / std::max<size_t> (1, series.size()) + 340) % 360;
+        s << "<polyline fill='none' stroke='hsl(" << hue << ",75%,62%)' stroke-width='1.6' points='" << pts << "'><title>" << series[k].first << "</title></polyline>";
+    }
+    return s + "</svg>";
+}
+
+// ======================================================================= the run
+static int runJob (Job job)
+{
+    for (double sr : job.rates)
+    {
+        File outDir (job.out);
+        if (job.rates.size() > 1) outDir = outDir.getChildFile ("sr" + String ((int) sr));
+        outDir.createDirectory();
+        outDir.getChildFile ("takes").createDirectory();
+        outDir.getChildFile ("env").createDirectory();
+
+        Host h;
+        String err;
+        if (! h.load (job.plugin, sr, job.block, job.realtime, err)) { say ("Could not load the plug-in: " + err); return 1; }
+        const auto& ps = h.params();
+        for (auto& r : job.roles)
+        {
+            if (r.param < 0 || r.param >= ps.size() || ps[r.param]->getName (100) != r.paramName)
+            {
+                int found = -1;   // parameter order changed: find it by name
+                for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100) == r.paramName) found = i;
+                if (found < 0) { say ("Parameter '" + r.paramName + "' not found in this plug-in."); return 1; }
+                r.param = found;
+            }
+        }
+
+        const auto stems = loadStems (job.stems, sr, 60);
+        const auto stim = makeBattery (job.type, sr, job.seed, stems);
+        const int64 N = (int64) stim.x.size();
+
+        // ---- parameter combinations
+        std::vector<int> varying;
+        for (int i = 0; i < (int) job.roles.size(); ++i) if (job.roles[(size_t) i].values.size() > 1) varying.push_back (i);
+        std::vector<std::vector<float>> combos;
+        std::vector<float> base;
+        for (auto& r : job.roles) base.push_back (r.values[r.values.size() / 2]);
+        if (job.strategy == "oneAtATime")
+        {
+            combos.push_back (base);
+            for (int i : varying)
+                for (auto v : job.roles[(size_t) i].values) { auto c = base; c[(size_t) i] = v; if (std::find (combos.begin(), combos.end(), c) == combos.end()) combos.push_back (c); }
+        }
+        else
+        {
+            std::vector<std::vector<float>> all { {} };
+            for (auto& r : job.roles)
+            {
+                std::vector<std::vector<float>> next;
+                for (auto& c : all) for (auto v : r.values) { auto d = c; d.push_back (v); next.push_back (d); }
+                all = std::move (next);
+            }
+            if (job.strategy == "random" && job.randomN > 0 && job.randomN < (int) all.size())
+            {
+                Random rr (job.seed + 11);
+                for (int i = (int) all.size() - 1; i > 0; --i) std::swap (all[(size_t) i], all[(size_t) rr.nextInt (i + 1)]);
+                all.resize ((size_t) job.randomN);
+            }
+            combos = all;
+        }
+
+        // splits by parameter setting: 80 / 10 / 10 (all train when there are fewer than 10 takes)
+        std::vector<String> split (combos.size(), "train");
+        if (combos.size() >= 10)
+        {
+            std::vector<size_t> idx (combos.size()); std::iota (idx.begin(), idx.end(), 0);
+            Random rr (job.seed + 5);
+            for (size_t i = idx.size() - 1; i > 0; --i) std::swap (idx[i], idx[(size_t) rr.nextInt ((int) i + 1)]);
+            const size_t nv = std::max<size_t> (1, combos.size() / 10);
+            for (size_t i = 0; i < nv; ++i) { split[idx[i]] = "val"; split[idx[nv + i]] = "test"; }
+        }
+
+        say();
+        say ("Rendering " + String ((int) combos.size()) + " take(s) of " + String ((double) N / sr, 1) + " s at " + String ((int) sr) + " Hz -> " + outDir.getFullPathName());
+
+        // ---- input
+        double inGain = 0;
+        { std::vector<const float*> ch { stim.x.data() }; writeFlac (outDir.getChildFile ("input.flac"), ch, N, sr, inGain); }
+        if (job.npy) writeNpy (outDir.getChildFile ("input.npy"), stim.x.data(), N);
+
+        auto setFor = [&] (const std::vector<float>& c)
+        {
+            std::vector<std::pair<AudioProcessorParameter*, float>> s;
+            for (size_t i = 0; i < job.roles.size(); ++i) s.push_back ({ ps[job.roles[i].param], c[i] });
+            return s;
+        };
+        auto paramsVar = [&] (const std::vector<float>& c)
+        {
+            auto* o = new DynamicObject();
+            for (size_t i = 0; i < job.roles.size(); ++i)
+            {
+                auto* p = new DynamicObject();
+                p->setProperty ("norm", num (c[i], 6));
+                p->setProperty ("text", valueText (ps[job.roles[i].param], c[i]));
+                o->setProperty (job.roles[i].key, var (p));
+            }
+            return var (o);
+        };
+
+        // ---- determinism check: the first setting twice
+        bool deterministic = true; double detDiff = 0;
+        {
+            const auto a = renderTake (h, stim.x, setFor (combos[0]), nullptr, nullptr, job.block, sr, job.settleSec);
+            const auto b = renderTake (h, stim.x, setFor (combos[0]), nullptr, nullptr, job.block, sr, job.settleSec);
+            for (size_t c = 0; c < a.out.size(); ++c)
+                for (size_t i = 0; i < a.out[c].size(); ++i) detDiff = std::max (detDiff, (double) std::abs (a.out[c][i] - b.out[c][i]));
+            deterministic = detDiff < 1e-6;
+        }
+
+        FileOutputStream takesOut (outDir.getChildFile ("takes.jsonl").getFullPathName()), segOut (outDir.getChildFile ("segments.jsonl").getFullPathName());
+        takesOut.setPosition (0); takesOut.truncate(); segOut.setPosition (0); segOut.truncate();
+
+        struct Summary { String name; var params; std::vector<var> segs; String split; };
+        std::vector<Summary> summ;
+        StringArray warnings;
+        if (! deterministic) warnings.add ("The plug-in is not deterministic: two renders of the same setting differ by up to " + String (db (detDiff), 1) + " dBFS (random modulation, noise or analog modelling). Consider several takes per setting.");
+        int latency0 = -1;
+        const uint32 t0 = Time::getMillisecondCounter();
+
+        auto doTake = [&] (const String& name, const std::vector<float>& c, const String& kind, const String& sp,
+                           const Stim& st, AudioProcessorParameter* mov, const std::vector<float>* curve, const String& movRole)
+        {
+            const auto r = renderTake (h, st.x, setFor (c), mov, curve, job.block, sr, job.settleSec);
+            const int64 n = (int64) st.x.size();
+            if (latency0 < 0) latency0 = r.latency;
+            if (r.latency != latency0) warnings.addIfNotAlreadyThere ("Latency changes with the settings (" + String (latency0) + " vs " + String (r.latency) + " samples). Each take is aligned with its own latency.");
+            if (! r.finite) warnings.add (name + ": the output contains NaN or infinite values.");
+
+            std::vector<const float*> ch; for (auto& v : r.out) ch.push_back (v.data());
+            double flacGain = 0;
+            writeFlac (outDir.getChildFile ("takes/" + name + ".flac"), ch, n, sr, flacGain);
+            if (job.npy) { std::vector<float> il; for (int64 i = 0; i < n; ++i) for (auto* p : ch) il.push_back (p[i]); writeNpy (outDir.getChildFile ("takes/" + name + ".npy"), il.data(), (int64) il.size(), (int) ch.size()); }
+
+            const auto& y = r.out[0];
+            const auto genv = gainEnvelope (st.x, y, sr);
+            writeNpy (outDir.getChildFile ("env/" + name + "_gain.npy"), genv.data(), (int64) genv.size());
+
+            // take-level numbers
+            double xy = 0, xx = 0, yy = 0, peak = 0, stereo = 0;
+            for (int64 i = 0; i < n; ++i) { xy += (double) st.x[(size_t) i] * y[(size_t) i]; xx += (double) st.x[(size_t) i] * st.x[(size_t) i]; yy += (double) y[(size_t) i] * y[(size_t) i]; peak = std::max (peak, (double) std::abs (y[(size_t) i])); }
+            if (r.out.size() > 1) for (int64 i = 0; i < n; ++i) { const double d = r.out[0][(size_t) i] - r.out[1][(size_t) i]; stereo += d * d; }
+            const double a = xx > 0 ? xy / xx : 0, resid = std::max (0.0, yy - 2 * a * xy + a * a * xx);
+            auto* t = new DynamicObject();
+            t->setProperty ("take", name); t->setProperty ("kind", kind); t->setProperty ("file", "takes/" + name + ".flac");
+            t->setProperty ("input", kind == "sweep" ? "takes/" + name + "_input.flac" : String ("input.flac"));
+            t->setProperty ("split", sp);
+            t->setProperty ("params", paramsVar (c));
+            if (mov != nullptr) { t->setProperty ("moving", movRole); t->setProperty ("moving_curve", "takes/" + name + "_param.npy"); }
+            t->setProperty ("flac_gain_db", num (flacGain, 3));
+            t->setProperty ("latency", r.latency);
+            t->setProperty ("peak_db", num (db (peak), 2));
+            t->setProperty ("lufs_in", num (lufs (st.x, sr), 2));
+            t->setProperty ("lufs_out", num (lufs (y, sr), 2));
+            t->setProperty ("best_gain_db", num (db (std::abs (a)), 2));
+            t->setProperty ("null_residual_db", num (pdb (resid / std::max (a * a * xx, 1e-30)), 2));
+            if (r.out.size() > 1) t->setProperty ("stereo_diff_db", num (pdb (stereo / std::max (yy, 1e-30)), 1));
+            t->setProperty ("gain_env", "env/" + name + "_gain.npy");
+            takesOut << json1 (var (t)) << "\n";
+
+            Summary s { name, paramsVar (c), {}, sp };
+            for (auto& sg : st.segs)
+            {
+                auto* row = new DynamicObject();
+                row->setProperty ("take", name); row->setProperty ("segment", sg.id); row->setProperty ("kind", sg.kind);
+                row->setProperty ("start", sg.start); row->setProperty ("length", sg.len);
+                row->setProperty ("analysis_start", sg.aStart); row->setProperty ("analysis_length", sg.aLen);
+                if (sg.freq > 0) row->setProperty ("freq_hz", sg.freq);
+                if (sg.freq2 > 0) row->setProperty ("freq2_hz", sg.freq2);
+                row->setProperty ("level_db", num (sg.level, 2));
+                if (sg.file.isNotEmpty()) row->setProperty ("stem", sg.file);
+                row->setProperty ("take_split", sp);
+                row->setProperty ("stimulus_split", sg.stimSplit);
+                const auto m = measureSeg (sg, st.x, y, genv, sr);
+                row->setProperty ("m", m);
+                const var rowVar (row);   // owns the row from here on
+                segOut << json1 (rowVar) << "\n";
+                s.segs.push_back (rowVar);
+            }
+            summ.push_back (s);
+        };
+
+        for (size_t i = 0; i < combos.size(); ++i)
+        {
+            doTake ("take_" + String ((int) i + 1).paddedLeft ('0', 4), combos[i], "fixed", split[i], stim, nullptr, nullptr, {});
+            std::cout << "\r  take " << (i + 1) << " / " << combos.size() << "   " << std::flush;
+        }
+        std::cout << std::endl;
+
+        // ---- parameter sweeps over programme material
+        int sweepsDone = 0;
+        if (job.sweeps)
+        {
+            const auto ps2 = makeSweepStim (sr, job.seed, 30.0, stems);
+            const int64 n = (int64) ps2.x.size();
+            for (size_t i = 0; i < job.roles.size(); ++i)
+            {
+                auto& r = job.roles[i];
+                if (! r.sweep || choiceCount (ps[r.param]) > 0) continue;
+                const float lo = *std::min_element (r.values.begin(), r.values.end()), hi = *std::max_element (r.values.begin(), r.values.end());
+                std::vector<float> curve ((size_t) n);
+                for (int64 k = 0; k < n; ++k) { const double u = (double) k / (double) n; curve[(size_t) k] = (float) (lo + (hi - lo) * (u < 0.5 ? 2 * u : 2 - 2 * u)); }
+                const String name = "sweep_" + r.key;
+                double g = 0; std::vector<const float*> ch { ps2.x.data() };
+                writeFlac (outDir.getChildFile ("takes/" + name + "_input.flac"), ch, n, sr, g);
+                writeNpy (outDir.getChildFile ("takes/" + name + "_param.npy"), curve.data(), n);
+                doTake (name, base, "sweep", "train", ps2, ps[r.param], &curve, r.key);
+                ++sweepsDone;
+            }
+        }
+        const double secs = (Time::getMillisecondCounter() - t0) / 1000.0;
+
+        // ---- manifest
+        auto* m = new DynamicObject();
+        m->setProperty ("tool", String ("smpl-capture ") + kToolVersion);
+        m->setProperty ("created", Time::getCurrentTime().toISO8601 (true));
+        auto* pl = new DynamicObject();
+        pl->setProperty ("name", h.desc.name); pl->setProperty ("manufacturer", h.desc.manufacturerName);
+        pl->setProperty ("version", h.desc.version); pl->setProperty ("format", h.desc.pluginFormatName);
+        pl->setProperty ("file", job.plugin); pl->setProperty ("uid", h.desc.createIdentifierString());
+        {
+            File pf (job.plugin);
+            if (pf.isDirectory())
+            {
+                auto bins = pf.findChildFiles (File::findFiles, true, "*.vst3;*.so;*.dll");
+                if (bins.isEmpty()) bins = pf.findChildFiles (File::findFiles, true, "*");
+                if (! bins.isEmpty()) pl->setProperty ("sha256", SHA256 (bins[0]).toHexString());
+            }
+            else pl->setProperty ("sha256", SHA256 (pf).toHexString());
+        }
+        m->setProperty ("plugin", var (pl));
+        auto* hs = new DynamicObject();
+        hs->setProperty ("sample_rate", sr); hs->setProperty ("block_size", job.block);
+        hs->setProperty ("render_mode", job.realtime ? "realtime" : "offline");
+        hs->setProperty ("in_channels", h.numIn); hs->setProperty ("out_channels", h.numOut);
+        hs->setProperty ("latency_samples", latency0); hs->setProperty ("settle_sec", job.settleSec);
+        hs->setProperty ("seed", job.seed);
+        hs->setProperty ("level_reference", "sine levels are dBFS peak; noise levels are dBFS RMS");
+        hs->setProperty ("flac_note", "24-bit FLAC; a take whose peak would clip is scaled down by flac_gain_db (divide it back out for the true level)");
+        hs->setProperty ("gain_envelope", "env/*_gain.npy: output minus input level in dB, 2 ms RMS windows every 1 ms (index = ms from the start); NaN where the input is silent. Attack/release times under ~1 ms are at its resolution limit");
+        hs->setProperty ("deterministic", deterministic);
+        hs->setProperty ("determinism_max_diff_db", num (db (detDiff), 1));
+        m->setProperty ("host", var (hs));
+        m->setProperty ("capture_type", typeName (job.type));
+        m->setProperty ("strategy", job.strategy);
+        m->setProperty ("job", job.toVar());
+        Array<var> allp;
+        for (int i = 0; i < ps.size(); ++i)
+        {
+            auto* o = new DynamicObject();
+            o->setProperty ("index", i); o->setProperty ("name", ps[i]->getName (100)); o->setProperty ("label", ps[i]->getLabel());
+            o->setProperty ("default_norm", num (ps[i]->getDefaultValue(), 6));
+            o->setProperty ("held_norm", num (ps[i]->getValue(), 6));
+            o->setProperty ("steps", ps[i]->getNumSteps());
+            if (choiceCount (ps[i]) > 0) { Array<var> cs; for (auto& c : choiceNames (ps[i])) cs.add (c); o->setProperty ("choices", cs); }
+            allp.add (var (o));
+        }
+        m->setProperty ("all_parameters", allp);
+        Array<var> segs;
+        for (auto& sg : stim.segs)
+        {
+            auto* o = new DynamicObject();
+            o->setProperty ("segment", sg.id); o->setProperty ("kind", sg.kind); o->setProperty ("start", sg.start); o->setProperty ("length", sg.len);
+            if (sg.freq > 0) o->setProperty ("freq_hz", sg.freq);
+            o->setProperty ("level_db", num (sg.level, 2));
+            segs.add (var (o));
+        }
+        m->setProperty ("segments", segs);
+        Array<var> w; for (auto& s : warnings) w.add (s);
+        m->setProperty ("warnings", w);
+        m->setProperty ("render_seconds", num (secs, 1));
+        outDir.getChildFile ("manifest.json").replaceWithText (JSON::toString (var (m)));
+        outDir.getChildFile ("job.json").replaceWithText (JSON::toString (job.toVar()));
+
+        // ---- report
+        String html;
+        html << "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Capture report</title><style>"
+                ":root{--bg:#16171b;--ink:#e8e8ec;--dim:#8b8d96;--edge:#2b2d34;--acc:#ff4f6d}body{background:var(--bg);color:var(--ink);font:14px system-ui;margin:24px auto;max-width:1180px;padding:0 16px}"
+                "h1{font-size:20px}h2{font-size:15px;margin-top:28px}.plot{width:100%;max-width:560px;background:#0e0f12;border:1px solid var(--edge);border-radius:8px;margin:6px 6px 0 0}"
+                ".plot .g{stroke:#2a2c33}.plot .d{stroke:#555;stroke-dasharray:4 4}.plot .a{fill:var(--dim);font-size:10px}.plot .t{fill:var(--ink);font-size:12px;font-weight:600}"
+                "table{border-collapse:collapse;font-size:12px;margin-top:6px}td,th{border-bottom:1px solid var(--edge);padding:4px 8px;text-align:left}th{color:var(--dim);font-weight:500}"
+                ".w{color:#ffcf5a}.lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:var(--dim);margin:8px 0}.lg i{display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}.k{color:var(--dim)}.wrap{display:flex;flex-wrap:wrap}</style>";
+        html << "<h1>" << h.desc.name << " &middot; " << typeName (job.type) << " capture</h1><p class='k'>"
+             << (int) combos.size() << " takes + " << sweepsDone << " sweeps, " << String ((double) N / sr, 1) << " s each at " << (int) sr << " Hz, latency " << latency0
+             << " samples, rendered in " << String (secs, 1) << " s. Deterministic: " << (deterministic ? "yes" : "no") << ".</p>";
+        if (! warnings.isEmpty()) { html << "<h2>Checks</h2><ul>"; for (auto& s : warnings) html << "<li class='w'>" << s << "</li>"; html << "</ul>"; }
+        else html << "<p>Checks: no clipping, latency stable, no NaN values.</p>";
+
+        auto label = [&] (const Summary& s)
+        {
+            String t = s.name + ": ";
+            for (auto& r : job.roles) if (r.values.size() > 1) t << r.key << " " << s.params[Identifier (r.key)]["text"].toString() << "  ";
+            return t.trim();
+        };
+        const size_t maxSeries = 40;
+        std::vector<std::pair<String, std::vector<std::pair<double, double>>>> s1, s2, s3;
+        html << "<div class='wrap'>";
+        for (size_t k = 0; k < summ.size() && k < maxSeries; ++k)
+        {
+            if (summ[k].name.startsWith ("sweep")) continue;
+            std::vector<std::pair<double, double>> a, b, c;
+            for (auto& row : summ[k].segs)
+            {
+                const auto kind = row["kind"].toString();
+                const auto& mm = row["m"];
+                if (kind == "static_step" && (double) row["freq_hz"] == 1000) a.push_back ({ (double) row["level_db"], mm["out_level_db"].isVoid() ? NAN : (double) mm["out_level_db"] });
+                if ((kind == "tone" || kind == "static_step") && (double) row["freq_hz"] == 1000 && ! mm["thd_pct"].isVoid()) b.push_back ({ (double) row["level_db"], std::log10 (std::max (1e-4, (double) mm["thd_pct"])) });
+                if (kind == "sweep" && (double) row["level_db"] < -20 && mm["response_db"].isArray())
+                    for (int i = 0; i < mm["response_db"].size(); ++i) if (! mm["response_db"][i].isVoid()) c.push_back ({ thirdOctaves()[(size_t) i], (double) mm["response_db"][i] });
+            }
+            s1.push_back ({ label (summ[k]), a }); s2.push_back ({ label (summ[k]), b }); s3.push_back ({ label (summ[k]), c });
+        }
+        if (job.type != saturation) html << svgPlot ("Static curve, 1 kHz", "input level (dBFS)", "output level (dB)", -60, 0, -60, 12, s1, false, true);
+        html << svgPlot ("THD at 1 kHz (log10 %: -2 = 0.01 %, 0 = 1 %, 2 = 100 %)", "input level (dBFS)", "log10 THD %", -60, 0, -3, 2, s2, false, false);
+        if (job.type != compression) html << svgPlot ("Frequency response at -24 dBFS", "Hz", "dB", 20, 20000, -18, 18, s3, true, false);
+        html << "</div>";
+        html << "<div class='lg'>";
+        for (size_t k = 0; k < s1.size(); ++k)
+            html << "<span><i style='background:hsl(" << (int) (k * 360 / std::max<size_t> (1, s1.size()) + 340) % 360 << ",75%,62%)'></i>" << s1[k].first << "</span>";
+        html << "</div>";
+        if (summ.size() > maxSeries) html << "<p class='k'>Plots show the first " << (int) maxSeries << " takes.</p>";
+
+        html << "<h2>Takes</h2><table><tr><th>take</th><th>split</th>";
+        for (auto& r : job.roles) html << "<th>" << (r.key.startsWith ("hold_") ? r.paramName + " (held)" : r.key) << "</th>";
+        html << (job.type == compression ? "<th>attack ms (-24/-12/0)</th><th>release ms</th>" : "<th>THD 1k -6 dB</th><th>H2 / H3 dB</th>") << "</tr>";
+        for (auto& s : summ)
+        {
+            html << "<tr><td>" << s.name << "</td><td>" << s.split << "</td>";
+            for (auto& r : job.roles) html << "<td>" << s.params[Identifier (r.key)]["text"].toString() << "</td>";
+            String c1, c2;
+            for (auto& row : s.segs)
+            {
+                const auto& mm = row["m"];
+                if (job.type == compression && row["kind"].toString() == "step_response")
+                {
+                    c1 << (mm["attack_ms"].isVoid() ? String ("-") : String (roundToInt ((double) mm["attack_ms"]))) << " ";
+                    c2 << (mm["release_ms"].isVoid() ? String ("-") : String (roundToInt ((double) mm["release_ms"]))) << ((bool) mm["release_incomplete"] ? "+" : "") << " ";
+                }
+                if (job.type != compression && row["kind"].toString() == "tone" && (double) row["freq_hz"] == 1000 && (double) row["level_db"] == -6)
+                {
+                    c1 = mm["thd_pct"].isVoid() ? String ("-") : String ((double) mm["thd_pct"], 2) + " %";
+                    if (mm["h2_h10_db"].isArray()) c2 = String ((double) mm["h2_h10_db"][0], 1) + " / " + String ((double) mm["h2_h10_db"][1], 1);
+                }
+            }
+            html << "<td>" << c1 << "</td><td>" << c2 << "</td></tr>";
+        }
+        html << "</table><p class='k'>" << (job.type == compression ? "Attack and release are the time to 90 % of the gain change, at 1 ms resolution (0 = under 1 ms). '+' after a release time: the gain was still moving at the end of the 4 s window. " : "")
+             << "Full measurements per segment are in segments.jsonl.</p>";
+        outDir.getChildFile ("report.html").replaceWithText (html);
+
+        say ("Done in " + String (secs, 1) + " s. Latency " + String (latency0) + " samples. Deterministic: " + (deterministic ? "yes" : "no") + ".");
+        for (auto& wv : warnings) say ("  ! " + wv);
+        say ("Open " + outDir.getChildFile ("report.html").getFullPathName() + " to check the capture.");
+    }
+    return 0;
+}
+
+// ======================================================================= guided setup
+static String pickPlugin()
+{
+    const auto list = findInstalledVst3();
+    if (! list.empty())
+    {
+        say ("Installed VST3 plug-ins:");
+        for (size_t i = 0; i < list.size(); ++i) say ("  " + String ((int) i + 1).paddedLeft (' ', 3) + "  " + list[i].getFileNameWithoutExtension());
+    }
+    for (;;)
+    {
+        const auto a = unquote (ask ("Plug-in (number, or drag the .vst3 here): "));
+        if (a.isEmpty()) continue;
+        if (a.containsOnly ("0123456789") && a.getIntValue() >= 1 && a.getIntValue() <= (int) list.size()) return list[(size_t) a.getIntValue() - 1].getFullPathName();
+        if (File::isAbsolutePath (a) && File (a).exists()) return a;
+        for (auto& f : list) if (f.getFileNameWithoutExtension().containsIgnoreCase (a)) return f.getFullPathName();
+        say ("Not found. Try again.");
+    }
+}
+
+static int pickParam (Host& h, const RoleDef& d, const std::set<int>& used)
+{
+    const auto& ps = h.params();
+    for (;;)
+    {
+        auto a = ask ("\nWhich parameter is " + d.label + "?" + (d.hint.isNotEmpty() ? " (" + d.hint + ")" : String()) + "\n  number, part of the name, '?' to list, Enter to skip: ");
+        if (a.isEmpty()) return -1;
+        if (a == "?") { listParams (h); continue; }
+        if (a.containsOnly ("0123456789"))
+        {
+            const int i = a.getIntValue();
+            if (i >= 0 && i < ps.size()) { if (used.count (i)) say ("  (already used for another role, using it again)"); return i; }
+            say ("  No parameter " + a); continue;
+        }
+        std::vector<int> hits;
+        for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).equalsIgnoreCase (a)) hits.push_back (i);   // exact name first
+        if (hits.empty()) for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).containsIgnoreCase (a)) hits.push_back (i);
+        if (hits.size() == 1) { say ("  -> " + paramLine (ps[hits[0]], hits[0]).trim()); return hits[0]; }
+        if (hits.empty()) { say ("  Nothing matches '" + a + "'."); continue; }
+        say ("  Several match:");
+        for (int i : hits) say ("  " + paramLine (ps[i], i));
+    }
+}
+
+static int guided (String plugin)
+{
+    say ("SMPL Capture " + String (kToolVersion) + ": test signals through a plug-in, rendered to FLAC with measurements.");
+    say();
+    if (plugin.isEmpty()) plugin = pickPlugin();
+    Job job; job.plugin = plugin; job.npy = gNpy; job.realtime = gRealtime;
+
+    Host h; String err;
+    if (! h.load (plugin, 48000, job.block, false, err)) { say ("Could not load the plug-in: " + err); return 1; }
+    const auto& ps = h.params();
+    say ("Loaded " + h.desc.name + " " + h.desc.version + " by " + h.desc.manufacturerName + ": " + String (ps.size()) + " parameters, "
+         + String (h.numIn) + " in / " + String (h.numOut) + " out, latency " + String (h.inst->getLatencySamples()) + " samples.");
+    say();
+    say ("What are you capturing?");
+    say ("  1  Compression / dynamics   (static curve, attack and release, program-dependent behaviour)");
+    say ("  2  Saturation / tone        (harmonics by level and frequency, intermodulation, aliasing, tone shift)");
+    say ("  3  Other                    (EQ, filters, anything else: response, levels, steps)");
+    for (;;) { const auto a = ask ("> "); const int t = a.isEmpty() ? 1 : a.getIntValue(); if (t >= 1 && t <= 3) { job.type = t; break; } }
+
+    say();
+    say ("Parameters:");
+    listParams (h);
+    say();
+    say ("Now point me to the controls that matter. Anything you skip stays where it is now.");
+    std::set<int> used;
+    for (auto& d : rolesFor (job.type))
+    {
+        if (job.type == compression && d.key == "amount" && std::any_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.key == "threshold"; })) continue;
+        const int pi = pickParam (h, d, used);
+        if (pi < 0) continue;
+        used.insert (pi);
+        auto* p = ps[pi];
+        RoleSel r; r.key = d.key; r.label = d.label; r.param = pi; r.paramName = p->getName (100);
+        r.values = defaultValues (d, p);
+        for (;;)
+        {
+            StringArray shown; for (auto v : r.values) shown.add (valueText (p, v));
+            const String what = r.values.size() == 1 ? "held at " + shown[0] : String ((int) r.values.size()) + " values: " + shown.joinIntoString (", ");
+            const auto a = ask ("  " + r.paramName + ": " + what + "\n  Enter to accept, or e.g. 'n=7', '-30 dB, -20, -10', 'fixed -6', 'norm: 0, .5, 1'"
+                                + (choiceCount (p) > 0 ? ", 'all' or choice names" : String()) + ": ");
+            if (a.isEmpty()) break;
+            std::vector<float> v;
+            if (parseValues (a, p, v)) r.values = v; else say ("  Couldn't read that.");
+        }
+        r.sweep = d.sweep && choiceCount (p) == 0 && r.values.size() > 1;
+        job.roles.push_back (r);
+    }
+
+    say();
+    say ("Anything else to set before capturing? For example turn off other sections so only the part you're capturing is heard.");
+    for (;;)
+    {
+        const auto a = ask ("  parameter = value (e.g. '2 = 0%' or 'Level = OFF'), Enter when done: ");
+        if (a.isEmpty()) break;
+        const auto lhs = a.upToFirstOccurrenceOf ("=", false, false).trim(), rhs = a.fromFirstOccurrenceOf ("=", false, false).trim();
+        int pi = -1;
+        if (lhs.containsOnly ("0123456789")) pi = lhs.getIntValue();
+        else for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).equalsIgnoreCase (lhs)) pi = i;
+        if (pi < 0) for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).containsIgnoreCase (lhs)) { pi = i; break; }
+        if (pi < 0 || pi >= ps.size() || rhs.isEmpty()) { say ("  Couldn't read that."); continue; }
+        std::vector<float> v;
+        if (! parseValues ("fixed " + rhs, ps[pi], v) && ! parseValues (rhs, ps[pi], v)) { say ("  Couldn't read the value."); continue; }
+        RoleSel r; r.key = "hold_" + String (pi); r.label = "HOLD"; r.param = pi; r.paramName = ps[pi]->getName (100); r.values = { v[0] };
+        job.roles.erase (std::remove_if (job.roles.begin(), job.roles.end(), [&] (auto& x) { return x.key == r.key; }), job.roles.end());
+        job.roles.push_back (r);
+        say ("  " + r.paramName + " held at " + valueText (ps[pi], v[0]));
+    }
+
+    if (job.type == compression && std::none_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.key == "threshold" || r.key == "amount"; }))
+        if (! yes ("\nNo threshold or amount was picked, so the capture only shows the compressor at its current setting. Continue?", false)) return 1;
+
+    // ---- how many takes
+    size_t grid = 1; for (auto& r : job.roles) grid *= r.values.size();
+    size_t oaat = 1; for (auto& r : job.roles) oaat += r.values.size() > 1 ? r.values.size() - 1 : 0;
+    const auto probe = makeBattery (job.type, 48000, 1, {});
+    const double takeSec = (double) probe.x.size() / 48000;
+    auto est = [&] (size_t n) { const double s = (double) n * takeSec; return String ((int) n) + " takes, " + String (s / 60, 1) + " min of audio, about " + String (roundToInt (s * 48000 * 3 * h.numOut * 0.6 / 1e6)) + " MB"; };
+    say();
+    say ("Each take is " + String (takeSec, 1) + " s of test signals.");
+    say ("  1  every combination      " + est (grid));
+    say ("  2  a random selection     (you choose how many)");
+    say ("  3  one control at a time  " + est (oaat) + "  (the others held in the middle)");
+    const auto sa = ask (String ("How should I step through them? [") + (grid <= 200 ? "1" : "3") + "] ");
+    const int st = sa.isEmpty() ? (grid <= 200 ? 1 : 3) : sa.getIntValue();
+    if (st == 2) { job.strategy = "random"; job.randomN = jlimit (1, (int) grid, ask ("How many takes? [100] ").getIntValue()); if (job.randomN <= 0) job.randomN = 100; }
+    else job.strategy = st == 3 ? "oneAtATime" : "grid";
+
+    if (std::any_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.sweep; }))
+        job.sweeps = yes ("Also record slow sweeps of the main controls over programme material (per-sample parameter values for training)?", true);
+    job.stems = unquote (ask ("Folder of vocal stems to include as real material (Enter for none): "));
+    const auto rs = ask ("Sample rate(s) [48000], e.g. 44100,48000,96000: ");
+    if (rs.isNotEmpty()) { job.rates.clear(); StringArray t; t.addTokens (rs, ",; ", ""); for (auto& x : t) if (x.getDoubleValue() > 8000) job.rates.push_back (x.getDoubleValue()); if (job.rates.empty()) job.rates = { 48000 }; }
+    const auto dflt = File::getCurrentWorkingDirectory().getChildFile ("captures").getChildFile (
+        File::createLegalFileName (h.desc.name + "_" + typeName (job.type) + "_" + Time::getCurrentTime().formatted ("%Y%m%d_%H%M"))).getFullPathName();
+    const auto o = unquote (ask ("Output folder [" + dflt + "]: "));
+    job.out = o.isEmpty() ? dflt : o;
+
+    File (job.out).createDirectory();
+    const File jf = File (job.out).getChildFile ("job.json");
+    jf.replaceWithText (JSON::toString (job.toVar()));
+    say ("Saved the setup to " + jf.getFullPathName() + " (re-run it with: smpl-capture --job \"" + jf.getFullPathName() + "\")");
+    h.inst.reset();
+    return runJob (job);
+}
+} // namespace cap
+
+int main (int argc, char** argv)
+{
+    ScopedJuceInitialiser_GUI juce;
+    StringArray args;
+    for (int i = 1; i < argc; ++i) args.add (String::fromUTF8 (argv[i]));
+    if (args.contains ("--yes")) { cap::gAuto = true; args.removeString ("--yes"); }
+
+    if (args.size() >= 1 && (args[0] == "-h" || args[0] == "--help"))
+    {
+        cap::say ("smpl-capture                        guided setup");
+        cap::say ("smpl-capture <plugin.vst3> [out]    guided setup for that plug-in");
+        cap::say ("smpl-capture --job job.json         re-run a saved setup");
+        cap::say ("smpl-capture --list <plugin.vst3>   list the plug-in's parameters");
+        cap::say ("options: --yes (accept defaults)  --npy (also write float32 .npy audio)  --realtime (render in real-time mode)");
+        return 0;
+    }
+    bool npy = args.contains ("--npy"), rt = args.contains ("--realtime");
+    args.removeString ("--npy"); args.removeString ("--realtime");
+    cap::gNpy = npy; cap::gRealtime = rt;
+
+    if (args.size() >= 2 && args[0] == "--list")
+    {
+        cap::Host h; String err;
+        if (! h.load (cap::unquote (args[1]), 48000, 512, false, err)) { cap::say ("Could not load: " + err); return 1; }
+        cap::listParams (h);
+        return 0;
+    }
+    if (args.size() >= 2 && args[0] == "--job")
+    {
+        const auto v = JSON::parse (File (cap::unquote (args[1])));
+        if (! v.isObject()) { cap::say ("Could not read " + args[1]); return 1; }
+        auto job = cap::Job::fromVar (v);
+        if (npy) job.npy = true;
+        if (rt) job.realtime = true;
+        if (args.size() >= 3) job.out = cap::unquote (args[2]);
+        return cap::runJob (job);
+    }
+    return cap::guided (args.isEmpty() ? String() : cap::unquote (args[0]));
+}

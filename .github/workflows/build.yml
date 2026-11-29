@@ -37,6 +37,28 @@ jobs:
           assert abs(g - 9.0) < 1.5
           PY
 
+      - name: Capture tool smoke test
+        shell: bash
+        run: |
+          cat > capture-job.json <<'JSON'
+          { "plugin": "build/SMPL_VOX_artefacts/Release/VST3/SMPL VOX.vst3", "type": "compression",
+            "roles": [ { "role": "amount", "label": "AMOUNT", "param": 13, "paramName": "Comp", "values": [0, 0.5], "sweep": false },
+                       { "role": "hold_2", "label": "HOLD", "param": 2, "paramName": "Level", "values": [0], "sweep": false } ],
+            "strategy": "grid", "seed": 1, "sampleRates": [48000], "blockSize": 512, "out": "capture-test", "sweeps": false, "settleSec": 0.5 }
+          JSON
+          build/smpl_capture_artefacts/Release/smpl-capture.exe --job capture-job.json
+          python - <<'PY'
+          import json
+          t = [json.loads(l) for l in open('capture-test/takes.jsonl')]
+          s = [json.loads(l) for l in open('capture-test/segments.jsonl')]
+          assert len(t) == 2, len(t)
+          print('comp off null residual', t[0]['null_residual_db'], 'dB; comp 50% gain at 0 dBFS',
+                [x['m']['gain_db'] for x in s if x['take'] == 'take_0002' and x['kind'] == 'static_step' and x['level_db'] == 0 and x['freq_hz'] == 1000])
+          assert t[0]['null_residual_db'] < -100      # module off = exact pass-through, so alignment is sample-exact
+          assert t[1]['null_residual_db'] > -40       # compression happened
+          PY
+          test -f capture-test/report.html
+
       - name: Validate with pluginval
         shell: bash
         run: |
@@ -62,6 +84,7 @@ jobs:
           & $iscc /Qp "/DAppVersion=$ver" "/DSourceDir=$pwd\build\SMPL_VOX_artefacts\Release\VST3" installer\smpl_vox.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "build\SMPL_VOX_artefacts\Release\VST3\SMPL VOX.vst3" -DestinationPath "installer\output\SMPL-VOX-$ver-Windows-VST3.zip"
+          Compress-Archive -Path "build\smpl_capture_artefacts\Release\smpl-capture.exe","plugin\capture\README.md" -DestinationPath "installer\output\SMPL-Capture-$ver-Windows.zip"
           Get-ChildItem installer\output
 
       - name: Upload installer
@@ -84,6 +107,7 @@ jobs:
 
           **Install:** run \`SMPL-VOX-$VERSION-Windows-Setup.exe\`. It installs \`SMPL VOX.vst3\` to \`C:\\Program Files\\Common Files\\VST3\` (and removes the old \`SMPL-LVL.vst3\` if present). Then rescan plugins in your DAW.
           **Manual install:** unzip \`SMPL-VOX-$VERSION-Windows-VST3.zip\` into that folder.
+          **Capture tool:** \`SMPL-Capture-$VERSION-Windows.zip\` has \`smpl-capture.exe\` (test signals through any VST3, rendered to FLAC with measurements). Run it from a terminal; see the README inside.
 
           The installer is not code-signed yet, so Windows SmartScreen may warn: choose *More info* > *Run anyway*."
 
