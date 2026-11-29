@@ -5,5 +5,5 @@ let P;global.sampleRate=48000;global.AudioWorkletProcessor=class{constructor(){t
 global.registerProcessor=(n,c)=>P=c;eval(code);
 const p=new P();const x=new Float32Array(fs.readFileSync(S+'/p1.f32').buffer.slice(0));
 const y=new Float32Array(x.length);
-for(let i=0;i+128<=x.length;i+=128){const o=[new Float32Array(128)];p.process([[x.subarray(i,i+128)]],[o],{amount:[A],bypass:[0]});y.set(o[0],i)}
+for(let i=0;i+128<=x.length;i+=128){const o=[new Float32Array(128)];p.process([[x.subarray(i,i+128)]],[o],{amount:[A],bypass:[0],target:[-18],ratio:[3],gate:[-43],lcf:[+(process.argv[4]||0)],lcpost:[0]});y.set(o[0],i)}
 fs.writeFileSync(S+'/sim_out.f32',Buffer.from(y.buffer));console.log('cal',p.cal.toFixed(2));
