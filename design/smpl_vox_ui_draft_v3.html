@@ -35,14 +35,18 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .legend{display:flex;gap:14px;justify-content:center;margin:8px 0 2px;font-size:10px;color:var(--dim);letter-spacing:.08em}
 .legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 /* chain */
-.chain{position:relative;height:150px;margin-top:8px}
-.mod{position:absolute;top:0;width:92px;height:142px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:4px 2px 6px;border-radius:9px;border:1px solid transparent;transition:left .22s cubic-bezier(.2,.8,.2,1),background .15s,border-color .15s}
+.chain{position:relative;height:158px;margin-top:6px}
+.mod{position:absolute;top:0;width:92px;height:156px;display:flex;flex-direction:column;align-items:center;gap:0;padding:4px 2px 6px;border-radius:9px;border:1px solid transparent;transition:left .22s cubic-bezier(.2,.8,.2,1),background .15s,border-color .15s}
 .mod.hot{background:color-mix(in srgb,var(--ink) 4%,transparent);border-color:var(--edge)}
 .mod.dragging{transition:background .15s;z-index:5;opacity:.92}
 .grip{font-size:12px;color:var(--dim);letter-spacing:2px;line-height:14px;padding:0 8px;border-radius:4px;cursor:grab;touch-action:none}
 .grip:hover{background:var(--ctl);color:var(--ink)}.mod.dragging .grip{color:var(--acc);cursor:grabbing}
 .arrow{position:absolute;top:150px;font-size:11px;color:var(--dim);opacity:.6;transform:translateX(-50%);transition:left .22s}
 .chainlbl{position:absolute;top:150px;font-size:9px;letter-spacing:.14em;color:var(--dim);opacity:.7}
+.mod .ctrl{height:88px;flex:none;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;margin-top:2px}
+.mod .ctrl>*{margin-top:0!important}
+.mod>.lbl{height:16px;margin-top:4px;flex:none}
+.mod .sub{height:24px;flex:none;display:flex;align-items:center;justify-content:center}
 .lbl{font-size:10px;color:var(--dim);letter-spacing:.14em;white-space:nowrap;display:flex;align-items:center;gap:5px}
 .chip{width:9px;height:9px;border-radius:2px}
 .led{width:7px;height:7px;border-radius:50%;background:var(--ledoff)}.led.on{background:var(--warn);box-shadow:0 0 5px var(--warn)}
@@ -130,8 +134,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog" id="cAuto">AUTO</div></div>
     <div class="mod" id="m-eq" data-m="eq"><div class="grip">⠿</div>
       <div class="eqk" style="margin-top:2px"><div class="kc"><div class="bsl" id="sLo"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>LOW</div><div class="kc"><div class="bsl" id="sMid"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>MID</div><div class="kc"><div class="bsl" id="sHi"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>HIGH</div></div>
-      <div class="val" id="eqVal" style="font-size:9.5px;color:var(--dim);height:12px"></div>
-      <div class="lbl">EQ</div></div>
+      <div class="lbl">EQ</div><div class="val" id="eqVal" style="font-size:10px;color:var(--dim)"></div></div>
     <div class="mod" id="m-sat" data-m="sat"><div class="grip">⠿</div>
       <div class="knob" id="kSat" style="width:54px;height:54px;margin-top:6px"></div>
       <div class="lbl">SAT</div><div class="seg" id="satMode" style="width:88px"><div data-v="0" class="on">EVEN</div><div data-v="1">ODD</div><div data-v="2">CRUSH</div></div></div>
@@ -213,6 +216,11 @@ seg($('themeSel'),v=>document.documentElement.dataset.theme=v);$('hue').oninput=
 $('cogBtn').onclick=()=>$('cogBtn').classList.toggle('on',$('adv').classList.toggle('open'));
 document.querySelectorAll('.adv input[type=range]').forEach(r=>{const o=()=>$(r.dataset.out).textContent=(r.dataset.pre||'')+r.value+r.dataset.u;r.oninput=o;o()});
 for(const [id,k] of [['fLo','fLo'],['fMid','fMid'],['fHi','fHi']])$(id).oninput=e=>S[k]=Math.max(20,+e.target.value||S[k]);
+
+// ---------- uniform module rows (titles line up across the strip) ----------
+document.querySelectorAll('.mod').forEach(m=>{const kids=[...m.children],gi=kids.findIndex(k=>k.classList.contains('grip')),li=kids.findIndex(k=>k.classList.contains('lbl'));
+  const ctrl=document.createElement('div');ctrl.className='ctrl';kids.slice(gi+1,li).forEach(k=>ctrl.appendChild(k));m.insertBefore(ctrl,kids[li]);
+  const sub=document.createElement('div');sub.className='sub';kids.slice(li+1).forEach(k=>sub.appendChild(k));m.appendChild(sub)});
 
 // ---------- chain: 8 equal slots, drag to reorder ----------
 let order=['lowcut','gate','level','shape','deess','comp','eq','sat'];
