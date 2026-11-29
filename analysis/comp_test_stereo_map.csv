@@ -1,0 +1,11 @@
+start_s,end_s,segment,rms_dbfs
+0.0,1.0,silence,
+1.0,1.5,sync impulse -6 dBFS peak,
+1.5,3.0,silence,
+3.0,6.0,S both quiet,-40
+6.0,11.0,S L loud / R quiet,-10
+11.0,14.0,S both quiet,-40
+14.0,19.0,S L quiet / R loud,-40
+19.0,22.0,S both quiet,-40
+22.0,27.0,S both loud,-10
+27.0,29.0,silence,
