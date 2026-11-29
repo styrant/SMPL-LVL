@@ -40,7 +40,9 @@ input[type=file]{display:none}
 #mGain .fill{background:var(--acc);bottom:auto}
 #mGain .zero{position:absolute;left:0;right:0;top:50%;height:1px;background:var(--mark)}
 canvas{width:100%;height:100%;background:var(--well);border:1px solid var(--edge);border-radius:8px;display:block;min-width:0}
-.controls{display:flex;justify-content:center;align-items:flex-start;gap:34px;flex-wrap:wrap;padding:4px 40px 0}
+.controls{display:grid;grid-template-columns:1fr auto 1fr;align-items:start;gap:34px;}
+.grp{display:flex;gap:30px;align-items:flex-start}.grp.left{justify-content:flex-end}.grp.right{justify-content:flex-start}
+.controls{padding:4px 40px 0}
 .ctl{display:flex;flex-direction:column;align-items:center;gap:6px}
 .knob{--s:74px;width:var(--s);height:var(--s);border-radius:50%;background:radial-gradient(circle at 50% 35%,var(--knobA),var(--knobB));border:1px solid var(--edge);position:relative;cursor:ns-resize;touch-action:none}
 .knob.big{--s:128px}
@@ -58,7 +60,7 @@ canvas{width:100%;height:100%;background:var(--well);border:1px solid var(--edge
 .adv .row{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
 .adv b{color:var(--ink);font-variant-numeric:tabular-nums}
 .adv input[type=range]{width:100%;accent-color:var(--acc)}
-@media(max-width:560px){.main{grid-template-columns:28px 1fr 28px 28px}.meter{height:200px}.controls{gap:22px;padding:0 0 30px}.adv{margin-right:0;margin-bottom:30px}}
+@media(max-width:560px){.main{grid-template-columns:28px 1fr 28px 28px}.meter{height:200px}.controls{display:flex;flex-wrap:wrap;justify-content:center;gap:16px 18px;padding:0 0 30px}.grp{display:contents}.adv{margin-right:0;margin-bottom:30px}}
 </style>
 </head>
 <body>
@@ -83,12 +85,16 @@ canvas{width:100%;height:100%;background:var(--well);border:1px solid var(--edge
   </div>
 
   <div class="controls">
+    <div class="grp left">
     <div class="ctl"><div class="knob" id="kLC"></div><div class="lbl">LOW CUT</div>
       <div class="seg" id="lcMode"><button data-v="0" class="on">PRE</button><button data-v="1">POST</button></div></div>
     <div class="ctl"><div class="knob" id="kGate"></div><div class="lbl"><span class="led" id="gateLed"></span>GATE</div></div>
+    </div>
+    <div class="ctl"><div class="knob big" id="kLevel"></div><div class="lbl">LEVEL</div></div>
+    <div class="grp right">
     <div class="ctl"><div class="knob" id="kShape"></div><div class="lbl">SHAPE</div>
       <div class="seg" id="toneSel"><button data-v="0">BRN</button><button data-v="1" class="on">PINK</button><button data-v="2">WHT</button><button data-v="3">FLAT</button></div></div>
-    <div class="ctl"><div class="knob big" id="kLevel"></div><div class="lbl">LEVEL</div></div>
+    </div>
   </div>
 
   <div class="adv" id="adv">
@@ -208,17 +214,24 @@ const buf=new Float32Array(2048);
 const rms=a=>{a.getFloatTimeDomainData(buf);let s=0;for(const x of buf)s+=x*x;return db(Math.sqrt(s/buf.length))};
 
 // ---- knobs ----
-function makeKnob(el,{get,set,fmt,dflt}){
+function makeKnob(el,{get,set,fmt,dflt,detents=[],hold=.05}){
   const big=el.classList.contains('big'),S=big?146:92,c=S/2,r=c-5;
   el.innerHTML=`<svg viewBox="0 0 ${S} ${S}"><path class="bg" fill="none" style="stroke:var(--edge)" stroke-width="${big?6:4}" stroke-linecap="round"/><path class="fg" fill="none" style="stroke:var(--acc)" stroke-width="${big?6:4}" stroke-linecap="round"/></svg><div class="val"></div>`;
   const pol=a=>{const t=(a-90)*Math.PI/180;return[c+r*Math.cos(t),c+r*Math.sin(t)]};
   const arc=(a0,a1)=>{const[x0,y0]=pol(a0),[x1,y1]=pol(a1);return`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`};
   el.querySelector('.bg').setAttribute('d',arc(-135,135));
+  // detent tick marks just outside the arc
+  for(const dv of detents){const a=(-135+270*dv-90)*Math.PI/180,r1=r+5,r2=r+9;
+    el.querySelector('svg').insertAdjacentHTML('beforeend',`<line x1="${c+r1*Math.cos(a)}" y1="${c+r1*Math.sin(a)}" x2="${c+r2*Math.cos(a)}" y2="${c+r2*Math.sin(a)}" style="stroke:var(--dim)" stroke-width="1.5" stroke-linecap="round"/>`)}
+  el.querySelector('svg').style.overflow='visible';
+  // sticky detents: each detent occupies 'hold' of extra drag travel where the value stays put
+  const toVal=r=>{let off=0;for(const dv of detents){const s0=dv+off;if(r<s0)return r-off;if(r<=s0+hold)return dv;off+=hold}return r-off};
+  const toRaw=v=>{let n=0;for(const dv of detents){if(Math.abs(v-dv)<1e-6)return v+n*hold+hold/2;if(dv<v)n++}return v+n*hold};
   const fg=el.querySelector('.fg'),val=el.querySelector('.val');
   const upd=v=>{v=Math.max(0,Math.min(1,v));set(v);fg.setAttribute('d',v>.002?arc(-135,-135+270*v):'');val.textContent=fmt(v)};
   let d=null;
-  el.onpointerdown=e=>{d={y:e.clientY,v:get()};el.setPointerCapture(e.pointerId)};
-  el.onpointermove=e=>{if(d)upd(d.v+(d.y-e.clientY)/(e.shiftKey?600:200))};
+  el.onpointerdown=e=>{d={y:e.clientY,r:toRaw(get())};el.setPointerCapture(e.pointerId)};
+  el.onpointermove=e=>{if(d)upd(toVal(d.r+(d.y-e.clientY)/(e.shiftKey?600:200)))};
   el.onpointerup=()=>d=null;el.ondblclick=()=>upd(dflt);
   el.onwheel=e=>{e.preventDefault();upd(get()-Math.sign(e.deltaY)*.01)};
   upd(get());
@@ -230,7 +243,8 @@ const gMap=v=>-80+60*v;
 makeKnob(document.getElementById('kGate'),{get:()=>(st.gate+80)/60,set:v=>setP('gate',gMap(v)),fmt:v=>v<.01?'OFF':Math.round(gMap(v))+'',dflt:37/60});
 // LOW CUT: off, 20-400 Hz log
 const lcMap=v=>v<.01?0:20*Math.pow(20,v);
-makeKnob(document.getElementById('kLC'),{get:()=>st.lcf?Math.log(st.lcf/20)/Math.log(20):0,set:v=>setP('lcf',lcMap(v)),fmt:v=>v<.01?'OFF':Math.round(lcMap(v))+'Hz',dflt:0});
+makeKnob(document.getElementById('kLC'),{get:()=>st.lcf?Math.log(st.lcf/20)/Math.log(20):0,set:v=>setP('lcf',lcMap(v)),fmt:v=>v<.01?'OFF':Math.round(lcMap(v))+'Hz',dflt:0,
+  detents:[40,60,80,100,120].map(f=>Math.log(f/20)/Math.log(20))});
 document.querySelectorAll('#lcMode button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('#lcMode button').forEach(x=>x.classList.toggle('on',x===b));setP('lcpost',+b.dataset.v)});
 
