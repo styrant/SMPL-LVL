@@ -149,7 +149,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
     <h4>DYNAMICS</h4>
     <div><div class="r">Leveller gain <b id="aGain">0.0 dB</b></div><div class="r">Input <b id="aIn">-inf</b></div></div>
     <div><div class="r">Target <b id="vT">-18 dB</b></div><input type="range" min="-30" max="-6" step=".5" value="-18" data-out="vT" data-u=" dB"></div>
-    <div><div class="r">Shape mode</div><div class="seg" id="shMode" style="margin-top:4px"><div class="on">STATIC</div><div>DYNAMIC</div></div></div>
+    <div><div class="r">Shape mode</div><div class="seg" id="shMode" style="margin-top:4px"><div class="on" data-v="0">STATIC</div><div data-v="1">DYNAMIC</div></div></div>
     <div><div class="r">Shape speed <b id="vS">400 ms</b></div><input type="range" min="100" max="2000" step="10" value="400" data-out="vS" data-u=" ms"></div>
     <h4>SHAPE &amp; EQ</h4>
     <div><div class="r">Shape range <b id="vR">±6 dB</b></div><input type="range" min="2" max="12" step=".5" value="6" data-out="vR" data-pre="±" data-u=" dB"></div>
@@ -204,7 +204,7 @@ function vslider(el,key,cb){const cp=el.querySelector('.cp'),fi=el.querySelector
   el.onpointerup=()=>{d=null;touch=null};el.ondblclick=()=>set(0);set(S[key])}
 vslider($('gt'),'gate',()=>$('gVal').textContent=S.gate<.01?'OFF':Math.round(-80+60*S.gate)+' dB');
 function seg(el,cb){el.querySelectorAll('div').forEach((b,i)=>b.onclick=()=>{el.querySelectorAll('div').forEach(x=>x.classList.toggle('on',x===b));cb(b.dataset.v!==undefined?b.dataset.v:i)})}
-seg($('toneSel'),v=>S.tone=+v);seg($('satMode'),v=>S.satMode=+v);seg($('shMode'),()=>{});
+seg($('toneSel'),v=>S.tone=+v);seg($('satMode'),v=>S.satMode=+v);seg($('shMode'),v=>S.shDyn=+v===1);   // STATIC / DYNAMIC: the tonal line follows the shaper (moves phrase by phrase in DYNAMIC)
 function tog(el,key,on,off,cb){el.onclick=()=>{S[key]=!S[key];el.classList.toggle('off',!S[key]);el.textContent=S[key]?on:off;cb&&cb()}}
 tog($('deMode'),'deSmart','SMART','MANUAL',()=>setDe(S.deSmart?.4:25/60));tog($('cAuto'),'auto','AUTO','MANUAL');
 $('abBtn').onclick=()=>{S.ab=!S.ab;$('abBtn').classList.toggle('acc',S.ab)};
@@ -273,9 +273,14 @@ function analyse(){for(let i=0;i<N;i++){re[i]=ring[(wpos+i)%N]*win[i];im[i]=0}ff
 const TG=[[3,3,-2,-2,0,3,1,1],[0,1.5,-3,0,6,7,4,4],[-1.5,-1.5,-1.5,-1.5,8,10,7,7],[-5,0,-1,1,6.5,6.5,3.5,3.5]],BANDS=[125,250,500,1000,2000,4000,8000,12000];
 const curve={
   lowcut:f=>{const fc=lcHz();return fc?-10*Math.log10(1+Math.pow(fc/f,8)):0},
-  shape:f=>BANDS.reduce((a,b,i)=>a+TG[S.tone][i]*S.shape*.6*Math.exp(-Math.pow(Math.log2(f/b),2)*1.6),0),
+  shape:f=>BANDS.reduce((a,b,i)=>a+shG[i]*Math.exp(-Math.pow(Math.log2(f/b),2)*1.6),0),
   deess:f=>-(sibA*(S.deSmart?S.deess:Math.max(0,(-20-(-60+60*S.deess))/20))*12)*(f>3500?Math.min(1,(f-3500)/1500):0)*(f>15000?Math.max(0,1-(f-15000)/5000):1),
   eq:f=>(S.lo-.5)*24/(1+Math.pow(f/S.fLo,2))+(S.mid-.5)*24*Math.exp(-Math.pow(Math.log2(f/S.fMid),2)*.9)+(S.hi-.5)*24/(1+Math.pow(S.fHi/f,2))};
+// shaper band gains: STATIC glides slowly to the learned correction; DYNAMIC follows each phrase/syllable
+const shG=new Float64Array(8);
+function updateShaper(){const tgt=TG[S.tone].map(v=>v*S.shape*.6);
+  for(let i=0;i<8;i++){let goal=tgt[i];if(S.shDyn&&envA>.05){goal+=(Math.sin(t*(2.3+i*.71)+i*1.7)*2.2+(i>=5?sibA*-4:0))*S.shape}   // the vocal's balance changes per phrase
+    shG[i]+=(goal-shG[i])*(S.shDyn?.25:.02)}}
 const RANGE={lowcut:[20,400],gate:[20,20000],level:[20,20000],shape:[80,16000],deess:[2500,20000],comp:[20,20000],eq:[30,16000],sat:[20,20000]};
 
 // ---------- draw ----------
@@ -289,7 +294,7 @@ function smoothAt(f){ // fractional-octave smoothing: 1/12 oct at the low end wi
   if(k1-k0<2)return binAt(f);                                      // narrower than 2 bins: interpolate between bins
   const a=Math.max(1,Math.floor(k0)),b=Math.min(N/2,Math.ceil(k1));return 10*Math.log10((cum[b+1]-cum[a])/(b-a+1)+1e-20)}
 function draw(){requestAnimationFrame(draw);
-  synth(800);if((frameAcc+=800)>=HOP/2){frameAcc=0;analyse()}
+  synth(800);updateShaper();if((frameAcc+=800)>=HOP/2){frameAcc=0;analyse()}
   const f=focus||touch,[r0,r1]=f?RANGE[f]:[20,20000];z0*=Math.pow(r0/z0,.12);z1*=Math.pow(r1/z1,.12);
   const F=x=>z0*Math.pow(z1/z0,x/W),X=fr=>Math.log(fr/z0)/Math.log(z1/z0)*W;
   const Y=db=>H-18-(db+90)/78*(H-30),Yc=db=>H/2-db*(H/2-22)/15;
