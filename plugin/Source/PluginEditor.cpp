@@ -491,7 +491,7 @@ public:
         else if (kind == match)   // gain-matched A/B bypass
         {
             g.setFont (uiFont (9.5f, true));
-            g.drawText ("A/B", r, Justification::centred);
+            g.drawText ("BYP", r, Justification::centred);
         }
         else if (kind == palette)
         {
@@ -819,6 +819,24 @@ public:
     String title;
     bool dragging = false;
     static constexpr int kTitleY = 162;   // same line in every module (under the delta buttons)
+    static constexpr int kPowerY = 186;   // centre of the module power toggle
+    bool moduleOff = false, greyAll = false;   // greyAll: the whole plug-in is bypassed
+    Component* power = nullptr;
+
+    void setState (bool off, bool grey)
+    {
+        if (off == moduleOff && grey == greyAll) return;
+        moduleOff = off; greyAll = grey;
+        for (auto* c : getChildren()) if (c != power) c->setInterceptsMouseClicks (! off, ! off);   // an off module's controls rest
+        repaint();
+    }
+    void paintOverChildren (Graphics& g) override
+    {
+        if (! moduleOff && ! greyAll) return;
+        g.setColour (th().panel.withAlpha (0.7f));   // fades and desaturates everything under it
+        const int bottom = greyAll ? getHeight() : kPowerY - 12;   // a switched-off module keeps its power toggle readable
+        g.fillRect (0, 17, getWidth(), bottom - 17);
+    }
 
     void paint (Graphics& g) override
     {
@@ -963,6 +981,39 @@ public:
     void mouseDown (const MouseEvent&) override { att.setValueAsCompleteGesture (on ? 0.0f : (float) mine); }
 private:
     int mine; ParameterAttachment att; bool on = false;
+};
+
+// ---------------------------------------------------------------- module power: round toggle under the title (lit = on)
+class PowerToggle final : public Component, Themed
+{
+public:
+    PowerToggle (SmplLvlEditor& e, RangedAudioParameter& p)
+        : Themed (e), att (p, [this] (float v) { on = v > 0.5f; repaint(); if (onChange) onChange(); }, nullptr)
+    { setMouseCursor (MouseCursor::PointingHandCursor); }
+    std::function<void()> onChange, onTurnedOff;
+    bool on = true;
+    void init() { att.sendInitialUpdate(); }
+    void paint (Graphics& g) override
+    {
+        const auto c = getLocalBounds().toFloat().getCentre();
+        const float rad = 10;
+        if (on) { g.setColour (th().acc.withAlpha (0.35f)); g.fillEllipse (c.x - rad - 2.5f, c.y - rad - 2.5f, 2 * rad + 5, 2 * rad + 5); }
+        g.setColour (on ? th().acc : th().seg); g.fillEllipse (c.x - rad, c.y - rad, 2 * rad, 2 * rad);
+        g.setColour (on ? th().acc : th().edge); g.drawEllipse (c.x - rad + 0.5f, c.y - rad + 0.5f, 2 * rad - 1, 2 * rad - 1, 1);
+        Path p;   // power symbol
+        p.addCentredArc (c.x, c.y + 0.5f, 5, 5, 0, MathConstants<float>::pi * 0.22f, MathConstants<float>::pi * 1.78f, true);
+        p.startNewSubPath (c.x, c.y - 6); p.lineTo (c.x, c.y - 0.5f);
+        g.setColour (on ? th().onAcc : th().dim);
+        g.strokePath (p, PathStrokeType (1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+    }
+    void mouseDown (const MouseEvent&) override
+    {
+        const bool turningOff = on;
+        att.setValueAsCompleteGesture (on ? 0.0f : 1.0f);
+        if (turningOff && onTurnedOff) onTurnedOff();
+    }
+private:
+    ParameterAttachment att;
 };
 
 // ---------------------------------------------------------------- EQ band: up/down slider, 0 dB in the middle
@@ -1284,9 +1335,9 @@ private:
 // ================================================================ editor
 // Layout D: shared spectrum on top, eight equal chain slots below. Every slot has the same rows:
 // grip (0-16) / control area (18-106, centred) / buttons or readout (110-130) / delta (136-152) / title (162).
-static constexpr int kW = 980, kH = 460, kAdvH = 136;
+static constexpr int kW = 980, kH = 484, kAdvH = 136;
 static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
-static constexpr int kPad = 24, kSlotY = 244, kSlotH = 182;
+static constexpr int kPad = 24, kSlotY = 244, kSlotH = 206;
 static constexpr int kKnob = 50;   // + 3 px arc each side = 56, the fader height
 static float slotWf() { return (kW - 2.0f * kPad) / smpl::kNumModules; }
 static int slotX (int k) { return kPad + roundToInt (k * slotWf()); }
@@ -1385,6 +1436,16 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         sl->onDragEnd = [this] { dragId = -1; layoutSlots (true); content.repaint(); };
         deltaBtns[(size_t) id] = std::make_unique<ui::DeltaBtn> (*this, *s.getParameter (ids::delta), 2 + id);
         sl->addAndMakeVisible (*deltaBtns[(size_t) id]);
+        powerBtns[(size_t) id] = std::make_unique<ui::PowerToggle> (*this, *s.getParameter (ids::moduleOn (id)));
+        auto* pb = powerBtns[(size_t) id].get();
+        sl->addAndMakeVisible (*pb);
+        sl->power = pb;
+        pb->onChange = [this] { refreshGrey(); };
+        pb->onTurnedOff = [this, id]   // its delta has nothing left to play
+        {
+            auto* d = proc.apvts.getParameter (ids::delta);
+            if (roundToInt (d->convertFrom0to1 (d->getValue())) == 2 + id) d->setValueNotifyingHost (0.0f);
+        };
         slots[(size_t) id] = std::move (sl);
     }
     slots[smpl::kGate]->ledOn = [this] { return proc.engine.tele.gated.load(); };
@@ -1392,7 +1453,11 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
 
     const auto ctrl = [] (Rectangle<int> r) { return r.withY (18).withHeight (88); };
     const auto sub = [] (Rectangle<int> r, int w) { return Rectangle<int> (r.getCentreX() - w / 2, 111, w, 19); };
-    const auto dbtn = [this] (int id, Rectangle<int> r) { deltaBtns[(size_t) id]->setBounds (r.getCentreX() - 12, 138, 24, 16); };
+    const auto dbtn = [this] (int id, Rectangle<int> r)
+    {
+        deltaBtns[(size_t) id]->setBounds (r.getCentreX() - 12, 138, 24, 16);
+        powerBtns[(size_t) id]->setBounds (r.getCentreX() - 14, ui::Slot::kPowerY - 14, 28, 28);
+    };
     // meter hangs to the right of its control: 9 px outside a dial arc, 12 px from a fader track; 22 px wide incl. its scale
     const auto meterAt = [] (Rectangle<int> r, int halfWidth, int gap) { return Rectangle<int> (r.getCentreX() + halfWidth + gap, 18 + 44 - 28, 22, 56); };
 
@@ -1434,12 +1499,14 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     addAndMakeVisible (content);
 
     bypassAtt = std::make_unique<ParameterAttachment> (*s.getParameter (ids::bypass),
-                                                       [this] (float v) { bypassed = v > 0.5f; bypassBtn->on = bypassed; bypassBtn->repaint(); }, nullptr);
+                                                       [this] (float v) { bypassed = v > 0.5f; bypassBtn->on = bypassed; bypassBtn->repaint(); refreshGrey(); }, nullptr);
     bypassAtt->sendInitialUpdate();
     bypassBtn->onClick = [this] { bypassAtt->setValueAsCompleteGesture (bypassed ? 0.0f : 1.0f); };
     matchAtt = std::make_unique<ParameterAttachment> (*s.getParameter (ids::matchBypass),
-                                                      [this] (float v) { matched = v > 0.5f; matchBtn->on = matched; matchBtn->repaint(); }, nullptr);
+                                                      [this] (float v) { matched = v > 0.5f; matchBtn->on = matched; matchBtn->repaint(); refreshGrey(); }, nullptr);
     matchAtt->sendInitialUpdate();
+    for (auto& b : powerBtns) b->init();
+    refreshGrey();
     matchBtn->onClick = [this] { matchAtt->setValueAsCompleteGesture (matched ? 0.0f : 1.0f); };
     deltaAtt = std::make_unique<ParameterAttachment> (*s.getParameter (ids::delta),
                                                       [this] (float v) { deltaVal = roundToInt (v); deltaBtn->on = deltaVal == 1; deltaBtn->repaint(); }, nullptr);
@@ -1597,6 +1664,13 @@ int SmplLvlEditor::focusModule() const
     for (int id = 0; id < smpl::kNumModules; ++id)
         if (slots[(size_t) id]->isMouseOverOrDragging (true)) return id;
     return -1;
+}
+
+void SmplLvlEditor::refreshGrey()
+{
+    for (int id = 0; id < smpl::kNumModules; ++id)
+        if (slots[(size_t) id] != nullptr && powerBtns[(size_t) id] != nullptr)
+            slots[(size_t) id]->setState (! powerBtns[(size_t) id]->on, bypassed || matched);
 }
 
 void SmplLvlEditor::timerCallback()

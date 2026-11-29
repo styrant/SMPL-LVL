@@ -30,6 +30,7 @@ class Readout;
 class Spectrum;
 class ModeSwitch;
 class DeltaBtn;
+class PowerToggle;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -85,6 +86,8 @@ private:
     std::unique_ptr<ui::Knob> level, shape, deessAmt, deessThr;
     std::unique_ptr<ui::ModeSwitch> toneSel, satSel;
     std::array<std::unique_ptr<ui::DeltaBtn>, smpl::kNumModules> deltaBtns;
+    std::array<std::unique_ptr<ui::PowerToggle>, smpl::kNumModules> powerBtns;
+    void refreshGrey();
     std::unique_ptr<ui::IconButton> deltaBtn;
     std::unique_ptr<juce::ParameterAttachment> deltaAtt;
     int deltaVal = 0;

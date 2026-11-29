@@ -54,6 +54,11 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     // Delta listen: index 0 off, 1 whole plugin, 2 + smpl::Module id (order matches the enum)
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::delta, 1 }, "Delta",
                  StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat" }, 0));
+    {
+        static const char* names[] = { "Low Cut On", "Gate On", "Level On", "Shape On", "Comp On", "De-Ess On", "EQ On", "Sat On" };
+        for (int id = 0; id < smpl::kNumModules; ++id)
+            p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::moduleOn (id), 1 }, names[id], true));
+    }
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -77,6 +82,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::eqLow), apvts.getRawParameterValue (ids::eqMid), apvts.getRawParameterValue (ids::eqHigh),
             apvts.getRawParameterValue (ids::eqLoHz), apvts.getRawParameterValue (ids::eqMidHz), apvts.getRawParameterValue (ids::eqHiHz),
             apvts.getRawParameterValue (ids::sat), apvts.getRawParameterValue (ids::satMode), apvts.getRawParameterValue (ids::delta) };
+    for (int id = 0; id < smpl::kNumModules; ++id) modOn[(size_t) id] = apvts.getRawParameterValue (ids::moduleOn (id));
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -129,6 +135,16 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.satMode = (int) raw.satMode->load();
     p.delta = (int) raw.delta->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
+    // a switched-off module gets its neutral setting (bit-transparent, latency kept)
+    const auto off = [this] (int id) { return modOn[(size_t) id]->load() < 0.5f; };
+    if (off (smpl::kLowCut)) p.lowCutHz = 0;
+    if (off (smpl::kGate))   p.gateDb = -80;
+    if (off (smpl::kLevel))  p.amount = 0;
+    if (off (smpl::kShape))  p.shape = 0;
+    if (off (smpl::kComp))   p.compDb = 0;
+    if (off (smpl::kDeEss))  p.deessAmount = 0;
+    if (off (smpl::kEq))     p.eqLowDb = p.eqMidDb = p.eqHighDb = 0;
+    if (off (smpl::kSat))    p.satAmount = 0;
 
     const int n = buffer.getNumSamples(), nch = jmax (1, getTotalNumOutputChannels());
     const bool feed = analyzerWanted.load();

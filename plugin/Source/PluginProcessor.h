@@ -11,6 +11,12 @@ namespace ids
                           comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz",
                           sat = "sat", satMode = "satMode", delta = "delta";
+    // per-module power (indexed by smpl::Module id)
+    inline const char* moduleOn (int id)
+    {
+        static constexpr const char* n[] = { "onLowCut", "onGate", "onLevel", "onShape", "onComp", "onDeEss", "onEq", "onSat" };
+        return n[id];
+    }
 }
 
 class SmplLvlProcessor final : public juce::AudioProcessor
@@ -79,6 +85,7 @@ private:
         std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
         std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta;
     } raw {};
+    std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
     std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };
     static uint32_t pack (const smpl::Order& o) { uint32_t v = 0; for (int k = 0; k < smpl::kNumModules; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }
     static smpl::Order unpack (uint32_t v) { smpl::Order o {}; for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = (int) ((v >> (3 * k)) & 7); return o; }

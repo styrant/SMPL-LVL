@@ -42,6 +42,14 @@ int main (int argc, char** argv)
         out.deleteFile(); juce::FileOutputStream os (out); juce::PNGImageFormat().writeImageToStream (img, os);
     };
     snap (juce::String (argv[2]) + "_main.png");
+    setP ("onGate", 0); setP ("onEq", 0);
+    feed (200);
+    snap (juce::String (argv[2]) + "_modoff.png");
+    setP ("matchBypass", 1);
+    feed (200);
+    snap (juce::String (argv[2]) + "_byp.png");
+    setP ("matchBypass", 0); setP ("onGate", 1); setP ("onEq", 1);
+    feed (100);
     // the theme popup (hidden child sized 230 x 158): show it for a second snapshot
     std::function<void (juce::Component&)> openPopup = [&] (juce::Component& c)
     {
