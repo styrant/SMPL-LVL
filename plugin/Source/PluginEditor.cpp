@@ -565,8 +565,10 @@ public:
         : Themed (e),
           target (e, *s.getParameter (ids::target), "Target"),
           speed (e, *s.getParameter (ids::shapeSpeed), "Shape speed"),
-          range (e, *s.getParameter (ids::shapeRange), "Shape range")
+          range (e, *s.getParameter (ids::shapeRange), "Shape range"),
+          mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" })
     {
+        addAndMakeVisible (mode);
         addAndMakeVisible (target);
         addAndMakeVisible (speed);
         addAndMakeVisible (range);
@@ -589,6 +591,8 @@ public:
         };
         row ("Gain", (gainDb > 0 ? "+" : "") + String (gainDb, 1) + " dB", c.removeFromTop (18));
         row ("Input", inputDb < -100 ? String ("-inf") : String (inputDb, 1) + " dB", c.removeFromTop (18));
+        g.setFont (uiFont (12.0f)); g.setColour (th().dim);
+        g.drawText ("Shape mode", colRect (4).toFloat().removeFromTop (16), Justification::centredLeft);
     }
 
     void resized() override
@@ -596,17 +600,19 @@ public:
         target.setBounds (colRect (1));
         speed.setBounds (colRect (2));
         range.setBounds (colRect (3));
+        mode.setBounds (colRect (4).withTrimmedTop (20).withHeight (20));
     }
 
 private:
     Rectangle<int> colRect (int i) const
     {
         auto r = getLocalBounds().reduced (14, 12);
-        const int w = (r.getWidth() - 3 * 20) / 4;
-        return Rectangle<int> (r.getX() + i * (w + 20), r.getY(), w, 38);
+        const int w = (r.getWidth() - 4 * 16) / 5;
+        return Rectangle<int> (r.getX() + i * (w + 16), r.getY(), w, 38);
     }
 
     HSlider target, speed, range;
+    SegButtons mode;
 };
 
 // ---------------------------------------------------------------- view settings popup (theme + accent hue)

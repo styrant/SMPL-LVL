@@ -2,6 +2,7 @@
 // usage: engine_test in.f32 out.f32 amount [shape tone gate lowcut]
 #include "../Source/SmplLvlDSP.h"
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 
@@ -23,14 +24,23 @@ int main (int argc, char** argv)
     if (argc > 5) p.tone = std::atoi (argv[5]);
     if (argc > 6) p.gateDb = (float) std::atof (argv[6]);
     if (argc > 7) p.lowCutHz = (float) std::atof (argv[7]);
+    if (argc > 8) p.shapeDynamic = std::atoi (argv[8]) != 0;
+    const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz
 
     smpl::Engine e;
     e.prepare (48000);
     std::fprintf (stderr, "cal %.2f\n", e.calibration());
     for (size_t i = 0; i < x.size(); i += 480)   // odd block size on purpose
     {
+        if (sweep) { const double t = (double) i / 48000; p.lowCutHz = (float) (20 * std::pow (15.0, 0.5 - 0.5 * std::cos (t * 2.0))); }
         float* ch[1] = { x.data() + i };
         e.process (ch, 1, (int) std::min<size_t> (480, x.size() - i), p);
+        if (std::getenv ("PRINT_BANDS") && i % 48000 == 0)   // once per second: shaper EQ per band (dB)
+        {
+            std::fprintf (stderr, "t=%2zus", i / 48000);
+            for (int b = 0; b < e.tele.numBands.load(); ++b) std::fprintf (stderr, " %+5.1f", e.tele.band[(size_t) b].load());
+            std::fprintf (stderr, "\n");
+        }
     }
     FILE* o = std::fopen (argv[2], "wb");
     std::fwrite (x.data(), 4, x.size(), o);

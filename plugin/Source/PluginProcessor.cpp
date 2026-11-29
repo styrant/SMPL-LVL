@@ -27,6 +27,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
                                       A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + " ms"; })));
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeRange, 1 }, "Shape Range", NormalisableRange<float> (2, 12, 0.5f), 6.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return String::charToString (0xb1) + String (v, 1) + " dB"; })));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::shapeDynamic, 1 }, "Shape Dynamic", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     return { p.begin(), p.end() };
 }
@@ -42,7 +43,8 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::lowCut), apvts.getRawParameterValue (ids::lowCutPost),
             apvts.getRawParameterValue (ids::shape), apvts.getRawParameterValue (ids::tone),
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
-            apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::bypass) };
+            apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic),
+            apvts.getRawParameterValue (ids::bypass) };
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -76,6 +78,7 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.targetDb = raw.target->load();
     p.shapeSpeedS = raw.shapeSpeed->load() / 1000.0f;
     p.shapeRangeDb = raw.shapeRange->load();
+    p.shapeDynamic = raw.shapeDynamic->load() > 0.5f;
     p.bypass = raw.bypass->load() > 0.5f;
 
     engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples(), p);

@@ -101,6 +101,7 @@ struct Params
     float targetDb = -18;
     float shapeSpeedS = 0.4f;
     float shapeRangeDb = 6;
+    bool  shapeDynamic = false; // false = learn the average and apply a slow, near-static EQ
     bool  bypass = false;
 };
 
@@ -132,14 +133,14 @@ public:
         cal = 0;
         cal = -18.0 - measurePink() + kCalFit;
         initShaper();
-        lcHz = -1;
+        lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
 
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; gated = true;
+        ms = 0; g = 0; gated = true; opening = false; holdLeft = 0; learnT = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
@@ -155,8 +156,6 @@ public:
     {
         numCh = std::min (numCh, kMaxCh);
         if (numCh <= 0 || n <= 0) return;
-
-        if (std::abs (p.lowCutHz - lcHz) > 1e-3f) setLowCut (p.lowCutHz);
 
         const double inG = std::pow (10.0, p.inGainDb / 20), outG = std::pow (10.0, p.outGainDb / 20);
         const double meterA = std::exp (-1.0 / (0.3 * sr));
@@ -176,10 +175,10 @@ public:
         }
 
         const double A = p.amount;
-        const bool levOff = A <= 0;
         const bool shOn = p.shape > 0;
         const bool post = p.lowCutPost;
-        const double rel = 4.0 / sr, gcl = 30.0 / sr;
+        const double rel = 4.0 / sr, gcl = 30.0 / sr, gop = kGateOpenDbPerSec / sr;
+        const int holdN = (int) (kGateHoldS * sr);
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const bool gateOn = p.gateDb > -80;
         double L = -120;
@@ -188,6 +187,7 @@ public:
         while (done < n)
         {
             const int len = std::min (kSub, n - done);
+            updateLowCut (p.lowCutHz, len);
             for (int s = done; s < done + len; ++s)
             {
                 double x[kMaxCh];
@@ -229,15 +229,24 @@ public:
                 ms = detAlpha * ms + (1 - detAlpha) * k * k;
                 L = 10 * std::log10 (ms + 1e-12) + cal;
 
-                const bool gate = gateOn && L < p.gateDb;
-                const double gt = gate ? -24 + 12 * A
-                                       : std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * A;
-                if (gate)                       g = std::max (gt, g - gcl);
-                else if (gated || gt < g)       g = gt;                    // gate opens instantly; attack instant
-                else                            g = std::min (gt, g + rel); // release 4 dB/s
-                gated = gate;
+                // gate with 3 dB hysteresis and a short hold, so it doesn't chatter around the threshold
+                if (! gateOn) { if (gated) opening = true; gated = false; holdLeft = 0; }
+                else if (gated)
+                {
+                    if (L >= p.gateDb) { gated = false; opening = true; }
+                }
+                else if (L < p.gateDb - kGateHystDb) { if (++holdLeft > holdN) { gated = true; holdLeft = 0; } }
+                else holdLeft = 0;
 
-                const double lin = levOff ? 1.0 : std::pow (10.0, g / 20);
+                // gate gain works on its own too: with LEVEL at 0 the gated gain is -24 dB
+                const double gt = gated ? -24 + 12 * A
+                                        : std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * A;
+                if (gated)            g = g > gt ? std::max (gt, g - gcl) : std::min (gt, g + gop);   // close at 30 dB/s
+                else if (opening)     { g = std::min (gt, g + gop); if (g >= gt) opening = false; }  // open in ~10 ms, no click
+                else if (gt < g)      g = gt;                                                         // attack instant
+                else                  g = std::min (gt, g + rel);                                     // release 4 dB/s
+
+                const double lin = std::pow (10.0, g / 20);
                 double mOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
@@ -255,23 +264,27 @@ public:
             done += len;
         }
 
-        publish (L, levOff ? 0 : g, gated && ! levOff, shOn);
+        publish (L, g, gated, shOn);
     }
 
     double calibration() const { return cal; }
 
 private:
-    static constexpr int kSub = 64;
+    static constexpr int kSub = 32;
+    static constexpr double kLcIdle = 10.0;          // low cut glides to/from 10 Hz when switched off/on
+    static constexpr double kGateHystDb = 3.0, kGateHoldS = 0.05, kGateOpenDbPerSec = 2500.0;
 
     double sr = 48000;
     Biquad det[2];
     double detAlpha = 0, cal = 0, ms = 0, g = 0;
-    bool gated = true;
+    bool gated = true, opening = false;
+    int holdLeft = 0;
     double inMs = 0, outMs = 0;
 
     // low cut: 24 dB/oct (two 2nd-order sections) per channel
     Biquad lc[kMaxCh][2];
-    float lcHz = -1;
+    double lcCur = kLcIdle, lcSet = -1;   // smoothed cutoff (Hz) and the value the coefficients were last set for
+    bool lcActive = false;
 
     // tone shaper
     int nb = 0;
@@ -280,6 +293,7 @@ private:
     Biquad eq[kMaxCh][kMaxBands];
     double E[kMaxBands] {}, EL[kMaxBands] {}, gs[kMaxBands] {}, gApplied[kMaxBands] {};
     bool haveLong = false;
+    double learnT = 0;   // seconds of (ungated) signal learned in static shape mode
     double ref[3][kMaxBands] {};
 
     void publish (double L, double gain, bool gt, bool shOn)
@@ -293,16 +307,26 @@ private:
         for (int b = 0; b < nb; ++b) tele.band[(size_t) b] = (float) gs[b];
     }
 
-    void setLowCut (float hz)
+    // Smooth the cutoff (~30 ms, in log frequency) and update coefficients without resetting filter state,
+    // so turning the knob doesn't click or zipper.
+    void updateLowCut (float hz, int n)
     {
-        lcHz = hz;
-        if (hz <= 0) return;
-        for (auto& c : lc) for (auto& b : c) { b.highPass (sr, hz, .707); b.reset(); }
+        const double target = hz > 0 ? (double) hz : kLcIdle;
+        if (! lcActive && hz > 0) { for (auto& c : lc) for (auto& b : c) b.reset(); lcCur = kLcIdle; }
+        const double k = 1 - std::exp (-n / (0.03 * sr));
+        lcCur = std::exp (std::log (lcCur) + (std::log (target) - std::log (lcCur)) * k);
+        lcActive = hz > 0 || lcCur > kLcIdle * 1.05;
+        if (lcActive && std::abs (lcCur - lcSet) > lcCur * 0.002)
+        {
+            lcSet = lcCur;
+            Biquad h; h.highPass (sr, lcCur, .707);
+            for (auto& c : lc) for (auto& b : c) { b.b0 = h.b0; b.b1 = h.b1; b.b2 = h.b2; b.a1 = h.a1; b.a2 = h.a2; }
+        }
     }
 
     inline double lowCut (int c, double x)
     {
-        if (lcHz <= 0) return x;
+        if (! lcActive) return x;
         return lc[c][1].run (lc[c][0].run (x));
     }
 
@@ -369,15 +393,18 @@ private:
     void updateShaper (const Params& p, int n)
     {
         const double sh = p.shape, R = p.shapeRangeDb;
-        double cur[kMaxBands];
-        shares (E, nb, cur);
-
         if (! gated)
         {
-            const double a = std::exp (-n / (8 * sr));   // long-term (~8 s) spectrum for Flat
+            // long-term (~8 s) average spectrum; learns quickly at first, then settles
+            learnT += n / sr;
+            const double a = std::exp (-n / (std::clamp (learnT, 0.5, 8.0) * sr));
             if (! haveLong) { std::copy (E, E + nb, EL); haveLong = true; }
             else for (int b = 0; b < nb; ++b) EL[b] = a * EL[b] + (1 - a) * E[b];
         }
+
+        // static mode corrects the learned average; dynamic mode follows the current spectrum
+        double cur[kMaxBands];
+        shares (p.shapeDynamic || ! haveLong ? E : EL, nb, cur);
 
         double refFlat[kMaxBands];
         const double* rf;
@@ -395,7 +422,7 @@ private:
         for (int b = 0; b < nb; ++b) t += std::pow (10.0, cur[b] / 10) * std::pow (10.0, tg[b] / 10);
         const double off = -10 * std::log10 (t);
 
-        const double k = 1 - std::exp (-n / (0.05 * sr));
+        const double k = 1 - std::exp (-n / ((p.shapeDynamic ? 0.05 : 1.0) * sr));
         for (int b = 0; b < nb; ++b)
         {
             gs[b] += (tg[b] + off - gs[b]) * k;
