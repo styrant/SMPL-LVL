@@ -140,7 +140,7 @@ public:
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; gated = true; opening = false; holdLeft = 0; learnT = 0;
+        ms = 0; g = 0; lastL = -120; gated = true; opening = false; holdLeft = 0; learnT = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
         for (auto& c : eq) for (auto& b : c) b.reset();
@@ -206,7 +206,7 @@ public:
                     double a = 0;
                     for (int c = 0; c < numCh; ++c) a += x[c];
                     a /= numCh;
-                    if (! gated)
+                    if (shapeListening())   // only learn from real signal: never from silence or the noise floor
                         for (int b = 0; b < nb; ++b)
                         {
                             double y = a;
@@ -228,6 +228,7 @@ public:
                 for (auto& f : det) k = f.run (k);
                 ms = detAlpha * ms + (1 - detAlpha) * k * k;
                 L = 10 * std::log10 (ms + 1e-12) + cal;
+                lastL = L;
 
                 // gate with 3 dB hysteresis and a short hold, so it doesn't chatter around the threshold
                 if (! gateOn) { if (gated) opening = true; gated = false; holdLeft = 0; }
@@ -293,7 +294,10 @@ private:
     Biquad eq[kMaxCh][kMaxBands];
     double E[kMaxBands] {}, EL[kMaxBands] {}, gs[kMaxBands] {}, gApplied[kMaxBands] {};
     bool haveLong = false;
-    double learnT = 0;   // seconds of (ungated) signal learned in static shape mode
+    double learnT = 0;
+    double lastL = -120;
+    static constexpr double kShapeFloorDb = -55.0;   // shaper ignores signal below this detector level
+    bool shapeListening() const { return ! gated && lastL > kShapeFloorDb; }   // seconds of (ungated) signal learned in static shape mode
     double ref[3][kMaxBands] {};
 
     void publish (double L, double gain, bool gt, bool shOn)
@@ -393,7 +397,9 @@ private:
     void updateShaper (const Params& p, int n)
     {
         const double sh = p.shape, R = p.shapeRangeDb;
-        if (! gated)
+        if (! shapeListening())
+            return;   // hold the current EQ while there's nothing to measure (silence, noise floor, gate closed)
+
         {
             // long-term (~8 s) average spectrum; learns quickly at first, then settles
             learnT += n / sr;
@@ -420,7 +426,7 @@ private:
         // keep overall loudness unchanged (leveller handles level)
         double t = 0;
         for (int b = 0; b < nb; ++b) t += std::pow (10.0, cur[b] / 10) * std::pow (10.0, tg[b] / 10);
-        const double off = -10 * std::log10 (t);
+        const double off = std::clamp (-10 * std::log10 (t), -R, R);
 
         const double k = 1 - std::exp (-n / ((p.shapeDynamic ? 0.05 : 1.0) * sr));
         for (int b = 0; b < nb; ++b)
