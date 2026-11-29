@@ -683,6 +683,7 @@ private:
 
 // ================================================================ editor
 static constexpr int kW = 760, kH = 528, kAdvH = 84;
+static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
 
 SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
@@ -691,9 +692,13 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     o.filenameSuffix = "settings";
     o.folderName = "SMPL-LVL";
     o.osxLibrarySubFolder = "Application Support";
+   #if JUCE_LINUX
+    o.folderName = ".config/SMPL-LVL";
+   #endif
     prefs = std::make_unique<PropertiesFile> (o);
     light = prefs->getBoolValue ("light", false);
     hue = (float) prefs->getDoubleValue ("hue", 350.0);
+    scale = jlimit (kMinScale, kMaxScale, (float) prefs->getDoubleValue ("scale", 1.0));
     th = ui::Theme::make (light, hue);
 
     auto& s = proc.apvts;
@@ -730,9 +735,17 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(),
                                                             gainMeter.get(), graph.get(), lowCut.get(), gate.get(), level.get(), shape.get(),
                                                             lcMode.get(), toneSel.get() })
-        addAndMakeVisible (c);
-    addChildComponent (advanced.get());
-    addChildComponent (viewPopup.get());
+        content.addAndMakeVisible (c);
+    content.addChildComponent (advanced.get());
+    content.addChildComponent (viewPopup.get());
+
+    content.onPaint = [this] (Graphics& g) { paintContent (g); };
+    content.onResize = [this] { layoutContent(); };
+    content.onMouseDown = [this] (const MouseEvent&)
+    {
+        if (viewPopup->isVisible()) { viewPopup->setVisible (false); viewBtn->on = false; viewBtn->repaint(); }
+    };
+    addAndMakeVisible (content);
 
     bypassAtt = std::make_unique<ParameterAttachment> (*s.getParameter (ids::bypass),
                                                        [this] (float v) { bypassed = v > 0.5f; bypassBtn->on = bypassed; bypassBtn->repaint(); }, nullptr);
@@ -741,13 +754,27 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     cogBtn->onClick = [this] { advanced->setVisible (! advanced->isVisible()); cogBtn->on = advanced->isVisible(); layoutSize(); };
     viewBtn->onClick = [this] { viewPopup->setVisible (! viewPopup->isVisible()); viewBtn->on = viewPopup->isVisible(); viewPopup->toFront (false); repaint(); };
 
+    setResizable (true, true);
+    ready = true;
     layoutSize();
     startTimerHz (30);
 }
 
 SmplLvlEditor::~SmplLvlEditor() { stopTimer(); }
 
-void SmplLvlEditor::layoutSize() { setSize (kW, kH + (advanced->isVisible() ? kAdvH : 0)); }
+int SmplLvlEditor::baseHeight() const { return kH + (advanced->isVisible() ? kAdvH : 0); }
+
+// Keeps the aspect ratio of the logical layout; the advanced panel changes the base height.
+void SmplLvlEditor::layoutSize()
+{
+    const int bh = baseHeight();
+    const float want = scale;   // setResizeLimits may trigger resized() and clamp 'scale'
+    content.setSize (kW, bh);
+    setResizeLimits (roundToInt (kW * kMinScale), roundToInt (bh * kMinScale), roundToInt (kW * kMaxScale), roundToInt (bh * kMaxScale));
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) kW / bh);
+    setSize (roundToInt (kW * want), roundToInt (bh * want));
+    resized();
+}
 
 void SmplLvlEditor::setView (bool l, float h)
 {
@@ -762,10 +789,21 @@ void SmplLvlEditor::setView (bool l, float h)
     viewPopup->repaint();
 }
 
-void SmplLvlEditor::paint (Graphics& g)
+void SmplLvlEditor::paint (Graphics& g) { g.fillAll (th.bg); }
+
+void SmplLvlEditor::resized()
 {
+    if (! ready) return;   // ignore resizes during construction, before the saved scale is applied
+    scale = jlimit (kMinScale, kMaxScale, (float) getWidth() / (float) kW);
+    content.setTransform (AffineTransform::scale (scale));
+    if (prefs) { prefs->setValue ("scale", (double) scale); prefs->saveIfNeeded(); }
+}
+
+void SmplLvlEditor::paintContent (Graphics& g)
+{
+    const int W = content.getWidth();
     g.fillAll (th.bg);
-    auto r = getLocalBounds().toFloat().reduced (8);
+    auto r = content.getLocalBounds().toFloat().reduced (8);
     g.setColour (th.panel);
     g.fillRoundedRectangle (r, 14);
     g.setColour (th.edge);
@@ -776,7 +814,7 @@ void SmplLvlEditor::paint (Graphics& g)
     const String a = "SMPL", d = "-", b = "LVL";
     auto spaced = [&] (const String& t) { float w = 0; for (auto ch : t) w += GlyphArrangement::getStringWidth (g.getCurrentFont(), String::charToString (ch)) + 3; return w; };
     const float total = spaced (a) + spaced (d) + spaced (b);
-    float x = getWidth() / 2.0f - total / 2.0f;
+    float x = W / 2.0f - total / 2.0f;
     auto draw = [&] (const String& t, Colour c)
     {
         g.setColour (c);
@@ -791,15 +829,15 @@ void SmplLvlEditor::paint (Graphics& g)
     draw (a, th.ink); draw (d, th.acc); draw (b, th.ink);
 }
 
-void SmplLvlEditor::resized()
+void SmplLvlEditor::layoutContent()
 {
-    const int pad = 26;
+    const int pad = 26, W = content.getWidth(), H = content.getHeight();
     viewBtn->setBounds (pad, 24, 28, 28);
-    bypassBtn->setBounds (getWidth() - pad - 28, 24, 28, 28);
+    bypassBtn->setBounds (W - pad - 28, 24, 28, 28);
     viewPopup->setBounds (pad, 58, 230, 94);
 
     // meters + graph
-    auto row = Rectangle<int> (pad, 66, getWidth() - 2 * pad, 260);
+    auto row = Rectangle<int> (pad, 66, W - 2 * pad, 260);
     inMeter->setBounds (row.removeFromLeft (44));
     row.removeFromLeft (10);
     outMeter->setBounds (row.removeFromRight (44));
@@ -809,7 +847,7 @@ void SmplLvlEditor::resized()
     graph->setBounds (row);
 
     // controls: [LOW CUT  GATE]  LEVEL  [SHAPE]  with LEVEL centred
-    const int cy = 336, cx = getWidth() / 2;
+    const int cy = 336, cx = W / 2;
     const int smallW = 110, bigW = 150, gap = 22;
     level->setBounds (cx - bigW / 2, cy, bigW, 170);
     gate->setBounds (cx - bigW / 2 - gap - smallW, cy, smallW, 120);
@@ -819,13 +857,8 @@ void SmplLvlEditor::resized()
     const int tw = toneSel->preferredWidth() + 8;
     toneSel->setBounds (shape->getBounds().getCentreX() - tw / 2, cy + 122, tw, 20);
 
-    advanced->setBounds (pad, kH - 18, getWidth() - 2 * pad - 44, kAdvH - 10);
-    cogBtn->setBounds (getWidth() - pad - 28, getHeight() - pad - 28, 28, 28);
-}
-
-void SmplLvlEditor::mouseDown (const MouseEvent&)
-{
-    if (viewPopup->isVisible()) { viewPopup->setVisible (false); viewBtn->on = false; viewBtn->repaint(); }
+    advanced->setBounds (pad, kH - 18, W - 2 * pad - 44, kAdvH - 10);
+    cogBtn->setBounds (W - pad - 28, H - pad - 28, 28, 28);
 }
 
 void SmplLvlEditor::timerCallback()

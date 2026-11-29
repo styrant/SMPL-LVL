@@ -20,6 +20,17 @@ class Graph;
 class IconButton;
 class ViewPopup;
 class AdvancedPanel;
+
+// Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
+struct Content final : juce::Component
+{
+    std::function<void (juce::Graphics&)> onPaint;
+    std::function<void()> onResize;
+    std::function<void (const juce::MouseEvent&)> onMouseDown;
+    void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
+    void resized() override { if (onResize) onResize(); }
+    void mouseDown (const juce::MouseEvent& e) override { if (onMouseDown) onMouseDown (e); }
+};
 } // namespace ui
 
 class SmplLvlEditor final : public juce::AudioProcessorEditor, private juce::Timer
@@ -30,7 +41,6 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
 
     const ui::Theme& theme() const { return th; }
     void setView (bool light, float hue);
@@ -42,7 +52,13 @@ public:
 private:
     void timerCallback() override;
     void layoutSize();
+    void paintContent (juce::Graphics&);
+    void layoutContent();
+    int baseHeight() const;
 
+    ui::Content content;
+    float scale = 1.0f;
+    bool ready = false;
     ui::Theme th;
     bool light = false;
     float hue = 350.0f;
