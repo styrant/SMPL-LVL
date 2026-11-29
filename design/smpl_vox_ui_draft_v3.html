@@ -133,7 +133,7 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="val" id="eqVal" style="font-size:9.5px;color:var(--dim);height:12px"></div>
       <div class="lbl">EQ</div></div>
     <div class="mod" id="m-sat" data-m="sat"><div class="grip">⠿</div>
-      <div class="mm" style="margin-top:6px"><div class="knob" id="kSat" style="width:54px;height:54px"></div><canvas class="sat" id="satV" width="60" height="60"></canvas></div>
+      <div class="knob" id="kSat" style="width:54px;height:54px;margin-top:6px"></div>
       <div class="lbl">SAT</div><div class="seg" id="satMode" style="width:88px"><div data-v="0" class="on">EVEN</div><div data-v="1">ODD</div><div data-v="2">CRUSH</div></div></div>
   </div>
   <div style="position:relative;height:14px" id="arrows"></div>
@@ -266,7 +266,6 @@ const RANGE={lowcut:[20,400],gate:[20,20000],level:[20,20000],shape:[80,16000],d
 
 // ---------- draw ----------
 const cv=$('spec'),g=cv.getContext('2d'),W=cv.width,H=cv.height;let z0=20,z1=20000,frameAcc=0;
-const sat=$('satV').getContext('2d');
 function binAt(f){ // Catmull-Rom interpolation between FFT bins (smooth curve, no facets)
   const kf=f*N/SR,k=Math.floor(kf),u=kf-k,M=i=>magIn[Math.max(1,Math.min(N/2,i))];if(k<1)return magIn[1];
   const p0=M(k-1),p1=M(k),p2=M(k+1),p3=M(k+2);return p1+.5*u*(p2-p0+u*(2*p0-5*p1+4*p2-p3+u*(3*(p1-p2)+p3-p0)))}
@@ -307,10 +306,6 @@ function draw(){requestAnimationFrame(draw);
   $('aGain').textContent=(lvlGain>0?'+':'')+lvlGain.toFixed(1)+' dB';$('aIn').textContent=envLevel<-79?'-inf':envLevel.toFixed(1)+' dB';
   const mh=$('mIn').clientHeight-28;$('mIn').querySelector('.fill').style.height=Math.max(0,(envLevel+S.inG+60)/60*mh)+'px';
   $('mOut').querySelector('.fill').style.height=Math.max(0,(Math.min(-6,envLevel+lvlGain-gr*.3)+S.outG+60)/60*mh)+'px';
-  // sat icon
-  const d=1+S.sat*4,m=S.satMode,fx=x=>m===0?(Math.tanh(d*(x+.25*S.sat))-Math.tanh(d*.25*S.sat))/Math.tanh(d):m===1?Math.tanh(d*x)/Math.tanh(d):(1-S.sat)*x+S.sat*Math.max(-1,Math.min(1,Math.round(Math.tanh(8*x)*5)/5));
-  sat.fillStyle=css('--well');sat.fillRect(0,0,60,60);sat.strokeStyle=css('--edge');sat.beginPath();sat.moveTo(0,60);sat.lineTo(60,0);sat.stroke();
-  sat.beginPath();for(let i=0;i<=60;i+=2){const x=i/30-1,y=30-fx(x)*26;i?sat.lineTo(i,y):sat.moveTo(i,y)}sat.strokeStyle=css('--acc');sat.lineWidth=2.5;sat.stroke();
 }
 draw();
 </script>
