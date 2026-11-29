@@ -69,6 +69,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .vsl .fi{position:absolute;left:10px;width:5px;bottom:0;border-radius:3px;background:var(--acc)}
 .vsl .cp{position:absolute;left:0;width:24px;height:12px;margin-bottom:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
 .mm{display:flex;align-items:center;gap:6px}
+.mm.k{gap:18px}   /* knob + meter: same visual gap as the gate fader to its meter (the knob arc sits 3 px outside the knob) */
 .mbar{width:6px;height:56px;border-radius:3px;background:var(--edge);position:relative;overflow:hidden}
 .mbar i{position:absolute;left:0;right:0}
 .mbar.ctr::after{content:"";position:absolute;left:-2px;right:-2px;top:50%;height:1px;background:var(--ink)}
@@ -121,16 +122,16 @@ canvas.sat{width:30px;height:30px;border-radius:5px;border:1px solid var(--edge)
       <div class="mm"><div class="vsl" id="gt"><div class="tr"></div><div class="fi"></div><div class="cp"></div></div><div class="mbar"><i id="gLev" style="bottom:0"></i></div></div>
       <div class="lbl"><span class="led" id="gLed"></span>GATE</div></div>
     <div class="mod" id="m-level" data-m="level"><div class="grip">⠿</div>
-      <div class="mm" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kLevel" style="width:54px;height:54px"></div><div class="mbar ctr"><i id="lvBar" style="background:var(--acc)"></i></div></div>
       <div class="lbl">LEVEL</div><div class="val" id="lvVal" style="font-size:10px;color:var(--dim)">+0.0 dB</div></div>
     <div class="mod" id="m-shape" data-m="shape"><div class="grip">⠿</div><div class="knob" id="kShape" style="width:54px;height:54px;margin-top:6px"></div>
       <div class="lbl">SHAPE</div>
       <div class="seg tone" id="toneSel" style="width:86px"><div data-v="0">BR</div><div data-v="1">PI</div><div data-v="2">WH</div><div data-v="3" class="on">VO</div></div></div>
     <div class="mod" id="m-deess" data-m="deess"><div class="grip">⠿</div>
-      <div class="mm" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kDeess" style="width:54px;height:54px"></div><div class="mbar"><i id="deBar" style="top:0;background:var(--acc)"></i></div></div>
       <div class="lbl">DE-ESS</div><div class="tog" id="deMode">SMART</div></div>
     <div class="mod" id="m-comp" data-m="comp"><div class="grip">⠿</div>
-      <div class="mm" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div></div>
+      <div class="mm k" style="margin-top:6px"><div class="knob" id="kComp" style="width:54px;height:54px"></div><div class="mbar"><i id="cBar" style="top:0;background:var(--acc)"></i></div></div>
       <div class="lbl"><span class="led" id="cLed"></span>COMP</div><div class="tog" id="cAuto">AUTO</div></div>
     <div class="mod" id="m-eq" data-m="eq"><div class="grip">⠿</div>
       <div class="eqk" style="margin-top:2px"><div class="kc"><div class="bsl" id="sLo"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>LOW</div><div class="kc"><div class="bsl" id="sMid"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>MID</div><div class="kc"><div class="bsl" id="sHi"><div class="tr"></div><div class="z"></div><div class="fi"></div><div class="cp"></div></div>HIGH</div></div>
