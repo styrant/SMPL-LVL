@@ -32,3 +32,45 @@ Feeding the same vocal 6 dB quieter dropped the output by only **3.2 dB** (media
 - Fixed target −12 dB RMS, ratio 2:1 on phrase-level loudness (around 300 ms to 1 s), up to about +12 dB of boost.
 - Fixed gate near −45 dBFS input with gentle downward expansion.
 - A fixed, light pink-tilt EQ (about ±1.7 dB at 100 %, scaled by Amount).
+
+---
+# Test-signal results (0 / 50 / 100 %)
+These supersede the vocal-based estimates above (`analyze_test.py`, `make_test_signal.py`).
+
+- **0 % is an exact bypass.** The output nulls against the input to −175 dB, with no latency and no EQ.
+- **The gain is one broadband gain.** The small "tilt" in the vocal analysis was a side effect: quiet passages got more boost and have a different spectrum. There is no EQ stage.
+
+## Static curve (100 %)
+| in (dB RMS) | −39 | −36 | −30 | −24 | −21 | −18 | −15 |
+|---|---|---|---|---|---|---|---|
+| gain | +13.8 | +12.2 | +9.0 | +4.6 | +2.7 | 0.0 | −2.0 |
+- **Target: about −18 dBFS RMS**, the point where gain is 0 dB. It's a single fixed target with upward and downward levelling around it.
+- **Slope ≈ −0.66 dB per dB, roughly a 3:1 ratio toward the target.**
+- **Maximum boost: about +14 dB.**
+- **50 % gives exactly half the gain in dB** (+7.1 at −42, −1.0 at −15). Amount is a dB multiplier.
+
+## Gate
+- **Hard threshold between −45 and −42 dB RMS input (about −43).** It's the same rising and falling, so there's no hysteresis.
+- **Below the threshold it applies a fixed −12 dB at 100 %, but −18 dB at 50 %.** The gated gain doesn't follow the Amount scaling.
+- **It opens immediately and closes as a ramp of about 30 dB/s** (from +12 to −12 dB in roughly 0.8 s).
+
+## Timing
+- **Attack, when level rises and gain drops:** effectively instant, under 50 ms. There's no overshoot, and the gain is at its new value within the first 50 ms window.
+- **Release, when level falls and gain rises:** a small immediate jump, then a ramp of about 3.5–4 dB/s, settling within about 1.5–2 s.
+- **A short loud burst (0.25 s) ducks the gain for about 1.5 s afterwards,** so it behaves like a fast-attack, slow-release compressor on a short RMS detector.
+- **A 0.5 s dropout only partly raises the gain before the level returns.**
+
+## Detector weighting (same RMS, 100 %)
+| signal | 100 Hz sine | brown | −9 dB/oct | 1 kHz sine | pink | white | 5 kHz sine |
+|---|---|---|---|---|---|---|---|
+| gain | +6.8 | +6.1 | +6.3 | +5.9 | +4.8 | +4.4 | +4.2 |
+- **Lows are under-weighted.** Dividing by the 0.66 slope, a 100 Hz tone reads about 3 dB quieter than pink at the same RMS; 5 kHz and white read slightly louder. That suggests a gentle K-weighting-like high-pass or high-shelf in the detector.
+- **The "pink-noise reference" is therefore most likely the calibration:** pink noise at −18 dBFS RMS gives 0 dB gain.
+
+## SMPL-LVL engine spec (v1)
+- `Amount` scales a broadband gain in dB, 0–1. Amount 0 is a true bypass.
+- **Detector:** RMS of about 50 ms over a K-weighting-style filter, calibrated so pink noise at −18 dBFS RMS reads 0 dB.
+- **Gain computer:** `g = clamp(0.66 * (−18 − L), −∞, +14)` dB.
+- **Ballistics:** instant attack (gain down); release about 4 dB/s (gain up).
+- **Gate:** at L < −43 dB RMS, target `−24 + 12*Amount` dB (fits the 50 % and 100 % points; unverified). Opens instantly, closes at 30 dB/s.
+- **Output** = input × dB-to-linear(Amount × g), with the gate value overriding g while the gate is closed.
