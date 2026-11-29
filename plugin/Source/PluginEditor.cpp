@@ -573,8 +573,12 @@ public:
           target (e, *s.getParameter (ids::target), "Target"),
           speed (e, *s.getParameter (ids::shapeSpeed), "Shape speed"),
           range (e, *s.getParameter (ids::shapeRange), "Shape range"),
-          mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" })
+          mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" }),
+          lo (e, *s.getParameter (ids::shapeLo), "Shape from"),
+          hi (e, *s.getParameter (ids::shapeHi), "Shape to")
     {
+        addAndMakeVisible (lo);
+        addAndMakeVisible (hi);
         addAndMakeVisible (mode);
         addAndMakeVisible (target);
         addAndMakeVisible (speed);
@@ -608,6 +612,8 @@ public:
         speed.setBounds (colRect (2));
         range.setBounds (colRect (3));
         mode.setBounds (colRect (4).withTrimmedTop (20).withHeight (20));
+        lo.setBounds (colRect (2).translated (0, 48));
+        hi.setBounds (colRect (3).translated (0, 48));
     }
 
 private:
@@ -618,7 +624,7 @@ private:
         return Rectangle<int> (r.getX() + i * (w + 16), r.getY(), w, 38);
     }
 
-    HSlider target, speed, range;
+    HSlider target, speed, range, lo, hi;
     SegButtons mode;
 };
 
@@ -928,7 +934,7 @@ private:
 } // namespace ui
 
 // ================================================================ editor
-static constexpr int kW = 760, kH = 528, kAdvH = 84;
+static constexpr int kW = 760, kH = 528, kAdvH = 132;
 static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
 static constexpr int kSlotX = 30, kSlotW = 140, kSlotY = 330, kSlotH = 182;   // five equal chain slots
 

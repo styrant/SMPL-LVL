@@ -103,6 +103,7 @@ struct Params
     float targetDb = -18;
     float shapeSpeedS = 0.4f;
     float shapeRangeDb = 6;
+    float shapeLoHz = 20, shapeHiHz = 20000;   // bands outside this range are left untouched
     bool  shapeDynamic = false; // false = learn the average and apply a slow, near-static EQ
     float compDb = 0;           // one-knob compressor amount (dB of drive into the curve); 0 = off
     bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
@@ -550,15 +551,19 @@ private:
         const double* rf = ref[std::clamp (p.tone, 0, 3)];
 
         double tg[kMaxBands];
+        bool active[kMaxBands];
         for (int b = 0; b < nb; ++b)
         {
+            active[b] = fb[b] >= p.shapeLoHz && fb[b] <= p.shapeHiHz;
             const double lim = (b == 0 || fb[b] >= 6000) ? R / 2 : R;   // gentler on lowest band and sibilance range
-            tg[b] = std::clamp ((rf[b] - cur[b]) * sh, -R, lim);
+            tg[b] = active[b] ? std::clamp ((rf[b] - cur[b]) * sh, -R, lim) : 0.0;
         }
-        // keep overall loudness unchanged (leveller handles level)
-        double t = 0;
-        for (int b = 0; b < nb; ++b) t += std::pow (10.0, cur[b] / 10) * std::pow (10.0, tg[b] / 10);
-        const double off = std::clamp (-10 * std::log10 (t), -R, R);
+        // keep loudness of the corrected range unchanged (leveller handles level); excluded bands stay at 0 dB
+        double t = 0, t0 = 0;
+        for (int b = 0; b < nb; ++b)
+            if (active[b]) { const double e = std::pow (10.0, cur[b] / 10); t += e * std::pow (10.0, tg[b] / 10); t0 += e; }
+        const double off = t0 > 0 ? std::clamp (-10 * std::log10 (t / t0), -R, R) : 0.0;
+        for (int b = 0; b < nb; ++b) if (! active[b]) tg[b] = -off;   // cancels the offset added below
 
         const double k = 1 - std::exp (-n / ((p.shapeDynamic ? 0.05 : 1.0) * sr));
         for (int b = 0; b < nb; ++b)

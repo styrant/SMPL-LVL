@@ -27,6 +27,11 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeRange, 1 }, "Shape Range", NormalisableRange<float> (2, 12, 0.5f), 6.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return String::charToString (0xb1) + String (v, 1) + " dB"; })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::shapeDynamic, 1 }, "Shape Dynamic", false));
+    auto hzText = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
+    NormalisableRange<float> loR (20, 2000), hiR (1000, 20000);
+    loR.setSkewForCentre (200); hiR.setSkewForCentre (5000);
+    p.push_back (std::make_unique<P> (ParameterID { ids::shapeLo, 1 }, "Shape Low Limit", loR, 20.0f, A().withStringFromValueFunction (hzText)));
+    p.push_back (std::make_unique<P> (ParameterID { ids::shapeHi, 1 }, "Shape High Limit", hiR, 20000.0f, A().withStringFromValueFunction (hzText)));
     p.push_back (std::make_unique<P> (ParameterID { ids::comp, 1 }, "Comp", NormalisableRange<float> (0, 40, 0.1f), 0.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::compAuto, 1 }, "Comp Auto Gain", true));
@@ -46,7 +51,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::lowCut),
             apvts.getRawParameterValue (ids::shape), apvts.getRawParameterValue (ids::tone),
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
-            apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic),
+            apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic), apvts.getRawParameterValue (ids::shapeLo), apvts.getRawParameterValue (ids::shapeHi),
             apvts.getRawParameterValue (ids::comp), apvts.getRawParameterValue (ids::compAuto),
             apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass) };
 }
@@ -83,6 +88,8 @@ void SmplLvlProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     p.shapeSpeedS = raw.shapeSpeed->load() / 1000.0f;
     p.shapeRangeDb = raw.shapeRange->load();
     p.shapeDynamic = raw.shapeDynamic->load() > 0.5f;
+    p.shapeLoHz = raw.shapeLo->load();
+    p.shapeHiHz = raw.shapeHi->load();
     p.compDb = raw.comp->load();
     p.compAutoGain = raw.compAuto->load() > 0.5f;
     p.bypass = raw.bypass->load() > 0.5f;

@@ -7,7 +7,7 @@ namespace ids
 {
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
                           lowCut = "lowCut", shape = "shape", tone = "tone",
-                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic",
+                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", bypass = "bypass", matchBypass = "matchBypass";
 }
 
@@ -62,7 +62,7 @@ private:
     {
         std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
         std::atomic<float>* lowCut; std::atomic<float>* shape; std::atomic<float>* tone;
-        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic;
+        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
     } raw {};
     std::atomic<uint32_t> orderPacked { pack ({ 0, 1, 2, 3, 4 }) };
