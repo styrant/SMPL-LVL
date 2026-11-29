@@ -45,7 +45,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans
 .chainlbl{position:absolute;top:150px;font-size:9px;letter-spacing:.14em;color:var(--dim);opacity:.7}
 .mod .ctrl{height:88px;flex:none;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;margin-top:2px}
 .mod .ctrl>*{margin-top:0!important}
-.mod>.lbl{height:16px;margin-top:4px;flex:none}
+.mod>.lbl{height:16px;margin-top:6px;flex:none}
 .mod .sub{height:24px;flex:none;display:flex;align-items:center;justify-content:center}
 .lbl{font-size:10px;color:var(--dim);letter-spacing:.14em;white-space:nowrap;display:flex;align-items:center;gap:5px}
 .chip{width:9px;height:9px;border-radius:2px}
@@ -217,10 +217,12 @@ $('cogBtn').onclick=()=>$('cogBtn').classList.toggle('on',$('adv').classList.tog
 document.querySelectorAll('.adv input[type=range]').forEach(r=>{const o=()=>$(r.dataset.out).textContent=(r.dataset.pre||'')+r.value+r.dataset.u;r.oninput=o;o()});
 for(const [id,k] of [['fLo','fLo'],['fMid','fMid'],['fHi','fHi']])$(id).oninput=e=>S[k]=Math.max(20,+e.target.value||S[k]);
 
-// ---------- uniform module rows (titles line up across the strip) ----------
+// ---------- uniform module rows: grip / control area / buttons / title (titles line up across the strip) ----------
 document.querySelectorAll('.mod').forEach(m=>{const kids=[...m.children],gi=kids.findIndex(k=>k.classList.contains('grip')),li=kids.findIndex(k=>k.classList.contains('lbl'));
   const ctrl=document.createElement('div');ctrl.className='ctrl';kids.slice(gi+1,li).forEach(k=>ctrl.appendChild(k));m.insertBefore(ctrl,kids[li]);
-  const sub=document.createElement('div');sub.className='sub';kids.slice(li+1).forEach(k=>sub.appendChild(k));m.appendChild(sub)});
+  const sub=document.createElement('div');sub.className='sub';kids.slice(li+1).forEach(k=>sub.appendChild(k));m.appendChild(sub);
+  m.appendChild(kids[li]);   // title goes last: all titles line up under the lowest buttons
+});
 
 // ---------- chain: 8 equal slots, drag to reorder ----------
 let order=['lowcut','gate','level','shape','deess','comp','eq','sat'];
