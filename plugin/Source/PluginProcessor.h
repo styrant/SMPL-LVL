@@ -1,0 +1,64 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "SmplLvlDSP.h"
+
+namespace ids
+{
+    inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
+                          lowCut = "lowCut", lowCutPost = "lowCutPost", shape = "shape", tone = "tone",
+                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", bypass = "bypass";
+}
+
+class SmplLvlProcessor final : public juce::AudioProcessor
+{
+public:
+    SmplLvlProcessor();
+    ~SmplLvlProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorParameter* getBypassParameter() const override { return apvts.getParameter (ids::bypass); }
+
+    juce::AudioProcessorValueTreeState apvts;
+    smpl::Engine engine;
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    // low-cut parameter mapping: 0..1 -> OFF / 20..400 Hz (log)
+    static float lowCutHzFromNorm (float v) { return v < 0.01f ? 0.0f : 20.0f * std::pow (20.0f, v); }
+    static float lowCutNormFromHz (float hz) { return hz < 20.0f ? 0.0f : std::log (hz / 20.0f) / std::log (20.0f); }
+
+private:
+    struct Raw
+    {
+        std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
+        std::atomic<float>* lowCut; std::atomic<float>* lowCutPost; std::atomic<float>* shape; std::atomic<float>* tone;
+        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* bypass;
+    } raw {};
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlProcessor)
+};

@@ -1,0 +1,62 @@
+name: Build plugin
+
+on:
+  push:
+    paths: ["plugin/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-14,       name: macOS }
+          - { os: windows-2022,   name: Windows }
+          - { os: ubuntu-24.04,   name: Linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libx11-dev libxext-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxi-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+
+      - name: Configure
+        shell: bash
+        run: |
+          EXTRA=""
+          if [ "$RUNNER_OS" = "macOS" ]; then EXTRA='-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'; fi
+          cmake -S plugin -B build -DCMAKE_BUILD_TYPE=Release $EXTRA
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP test
+        shell: bash
+        run: |
+          BIN=$(find build -type f \( -name engine_test -o -name engine_test.exe \) | head -1)
+          python3 -c "import numpy" 2>/dev/null || pip install numpy
+          python3 - "$BIN" <<'PY'
+          import subprocess, sys, numpy as np
+          sr = 48000; rng = np.random.default_rng(1)
+          X = np.fft.rfft(rng.standard_normal(sr * 6)); f = np.fft.rfftfreq(sr * 6, 1 / sr); f[0] = f[1]
+          pink = np.fft.irfft(X / np.sqrt(f), sr * 6); pink /= np.sqrt(np.mean(pink ** 2))
+          x = (pink * 10 ** (-30 / 20)).astype('<f4'); x.tofile('in.f32')
+          subprocess.run([sys.argv[1], 'in.f32', 'out.f32', '1'], check=True)
+          y = np.fromfile('out.f32', '<f4')
+          g = 10 * np.log10(np.mean(y[-sr:].astype(float) ** 2) / np.mean(x[-sr:].astype(float) ** 2))
+          print(f'gain at -30 dB pink, 100%: {g:+.1f} dB (reference +9.0)')
+          assert abs(g - 9.0) < 1.5
+          PY
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMPL-LVL-${{ matrix.name }}
+          path: |
+            build/SMPL_LVL_artefacts/Release/VST3
+            build/SMPL_LVL_artefacts/Release/AU
