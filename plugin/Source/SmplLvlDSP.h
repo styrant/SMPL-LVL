@@ -12,6 +12,7 @@
 #pragma once
 
 #include "SmplDeEss.h"
+#include "SmplEqSat.h"
 
 #include <algorithm>
 #include <array>
@@ -91,9 +92,9 @@ struct PinkGen   // Paul Kellett's refined pink filter
     }
 };
 
-enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kNumModules = 6 };
+enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kEq = 6, kSat = 7, kNumModules = 8 };
 using Order = std::array<int, kNumModules>;
-constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kShape, kDeEss, kComp };
+constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kShape, kDeEss, kComp, kEq, kSat };
 
 struct Params
 {
@@ -105,6 +106,9 @@ struct Params
     float deessAmount = 0;        // smart mode, 0..1
     float deessThreshDb = -35;    // manual mode
     bool  deessSmart = true;
+    float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 10000;
+    float satAmount = 0;          // 0..1
+    int   satMode = 0;            // 0 even, 1 odd, 2 crush
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
     float targetDb = -18;
@@ -150,7 +154,9 @@ public:
         cal = -18.0 - measurePink() + kCalFit;
         initShaper();
         deess.prepare (sr);
-        for (auto& d : dryDly) d.assign ((size_t) deess.latency() + 1, 0.0);
+        eq3.prepare (sr);
+        sat.prepare (sr);
+        for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
@@ -165,6 +171,8 @@ public:
         for (auto& c : kWet) for (auto& b : c) b.reset();
         for (auto& b : gdet) b.reset();
         deess.reset();
+        eq3.reset();
+        sat.reset();
         for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
         dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
@@ -238,6 +246,8 @@ public:
                         case kGate:   gateModule (x, numCh, p); break;
                         case kLevel:  levelModule (x, numCh, p); break;
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
+                        case kEq:     eq3.process (x, numCh, p.eqLowDb, p.eqMidDb, p.eqHighDb, p.eqLoHz, p.eqMidHz, p.eqHiHz); break;
+                        case kSat:    sat.process (x, numCh, p.satAmount, p.satMode); break;
                         case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessSmart); break;
                         case kComp:   if (compOn) { const double cg = compressor (x, numCh, p); for (int c = 0; c < numCh; ++c) x[c] *= cg; } break;
                         default: break;
@@ -296,7 +306,7 @@ public:
     }
 
     double calibration() const { return cal; }
-    int latency() const { return deess.latency(); }
+    int latency() const { return deess.latency() + sat.latency(); }
 
 private:
     static constexpr int kSub = 32;
@@ -306,6 +316,8 @@ private:
     double sr = 48000;
     Order order = kDefaultOrder;
     DeEsser deess;
+    Eq3 eq3;
+    Saturator sat;
     std::vector<double> dryDly[kMaxCh];   // delays the dry/bypass path by the de-esser latency
     int dryPos = 0;
     bool orderInit = false;

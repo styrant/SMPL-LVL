@@ -24,6 +24,10 @@ class ToggleBtn;
 class LowCutSlider;
 class GateFader;
 class Slot;
+class MeterBar;
+class BiSlider;
+class Readout;
+class Spectrum;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -70,16 +74,20 @@ private:
 
     std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, cogBtn, matchBtn;
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
-    std::unique_ptr<ui::GainMeter> gainMeter;
-    std::unique_ptr<ui::Graph> graph;
+    std::unique_ptr<ui::Spectrum> spectrum;
+    std::unique_ptr<ui::MeterBar> gateMeter, levelMeter, deessMeter, compMeter;
+    std::unique_ptr<ui::BiSlider> eqLo, eqMid, eqHi;
+    std::unique_ptr<ui::Readout> levelRead, eqRead;
     std::unique_ptr<ui::LowCutSlider> lowCut;
     std::unique_ptr<ui::GateFader> gate;
-    std::unique_ptr<ui::Knob> level, shape, comp, deessAmt, deessThr;
-    std::unique_ptr<ui::SegButtons> toneSel;
+    std::unique_ptr<ui::Knob> level, shape, comp, deessAmt, deessThr, satKnob;
+    std::unique_ptr<ui::SegButtons> toneSel, satSel;
     std::unique_ptr<ui::ToggleBtn> compAuto, deessMode;
     std::array<std::unique_ptr<ui::Slot>, smpl::kNumModules> slots;   // indexed by smpl::Module id
     smpl::Order order = smpl::kDefaultOrder;
     int dragId = -1;
+    int focusModule() const;   // module under the mouse (or being adjusted) -> spectrum zoom
+    double tonalDb (double f) const;
     void layoutSlots (bool animate);
     void dragSlot (int id, float x);
     std::unique_ptr<ui::AdvancedPanel> advanced;

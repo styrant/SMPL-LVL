@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SMPL_VOX VERSION 0.3.0)
+project(SMPL_VOX VERSION 0.4.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -63,3 +63,12 @@ target_link_libraries(SMPL_VOX
 
 # Offline DSP test (no JUCE needed)
 add_executable(engine_test tests/engine_test.cpp)
+
+# Editor snapshot test (renders the UI with audio flowing; used to check the analyzer and layout)
+option(SMPL_VOX_SNAPSHOT_TEST "Build the editor snapshot test" OFF)
+if(SMPL_VOX_SNAPSHOT_TEST)
+    add_executable(editor_snapshot tests/editor_snapshot.cpp)
+    target_include_directories(editor_snapshot PRIVATE $<TARGET_PROPERTY:SMPL_VOX,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(editor_snapshot PRIVATE $<TARGET_PROPERTY:SMPL_VOX,COMPILE_DEFINITIONS>)
+    target_link_libraries(editor_snapshot PRIVATE SMPL_VOX juce::juce_recommended_config_flags)
+endif()

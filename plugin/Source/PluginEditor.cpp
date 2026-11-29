@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <juce_dsp/juce_dsp.h>
 
 using namespace juce;
 
@@ -59,14 +60,16 @@ public:
     std::function<bool()> ledOn;   // shows an LED next to the label when set
     float hold = 0.05f;            // extra drag travel per detent
 
-    int knobSize() const { return big ? 128 : 74; }
+    int size = 0;              // explicit diameter (0 = default)
+    bool showLabel = true;     // false: the chain slot draws the title
+    int knobSize() const { return size > 0 ? size : (big ? 128 : 74); }
 
     void paint (Graphics& g) override
     {
         const float s = (float) knobSize();
-        const auto r = Rectangle<float> ((getWidth() - s) / 2.0f, 9.0f, s, s);
+        const auto r = Rectangle<float> ((getWidth() - s) / 2.0f, showLabel ? 9.0f : (getHeight() - s) / 2.0f, s, s);
         const auto c = r.getCentre();
-        const float stroke = big ? 6.0f : 4.0f, rad = s / 2 + 4;
+        const float stroke = big ? 6.0f : (s < 60 ? 3.5f : 4.0f), rad = s / 2 + (s < 60 ? 3 : 4);
 
         // body
         g.setGradientFill (ColourGradient (th().knobA, c.x, r.getY() + s * 0.35f, th().knobB, c.x, r.getBottom() + s * 0.2f, true));
@@ -96,8 +99,9 @@ public:
 
         // value
         g.setColour (th().ink);
-        g.setFont (uiFont (big ? 26.0f : 13.0f, true));
+        g.setFont (uiFont (big ? 26.0f : (s < 60 ? 12.0f : 13.0f), true));
         g.drawText (fmt (norm), r, Justification::centred);
+        if (! showLabel) return;
 
         // label (+ optional LED)
         auto lr = Rectangle<float> (0, r.getBottom() + 10, (float) getWidth(), 14);
@@ -575,8 +579,12 @@ public:
           range (e, *s.getParameter (ids::shapeRange), "Shape range"),
           mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" }),
           lo (e, *s.getParameter (ids::shapeLo), "Shape from"),
-          hi (e, *s.getParameter (ids::shapeHi), "Shape to")
+          hi (e, *s.getParameter (ids::shapeHi), "Shape to"),
+          eqLoF (e, *s.getParameter (ids::eqLoHz), "EQ low freq"),
+          eqMidF (e, *s.getParameter (ids::eqMidHz), "EQ mid freq"),
+          eqHiF (e, *s.getParameter (ids::eqHiHz), "EQ high freq")
     {
+        addAndMakeVisible (eqLoF); addAndMakeVisible (eqMidF); addAndMakeVisible (eqHiF);
         addAndMakeVisible (lo);
         addAndMakeVisible (hi);
         addAndMakeVisible (mode);
@@ -614,6 +622,9 @@ public:
         mode.setBounds (colRect (4).withTrimmedTop (20).withHeight (20));
         lo.setBounds (colRect (2).translated (0, 48));
         hi.setBounds (colRect (3).translated (0, 48));
+        eqLoF.setBounds (colRect (0).translated (0, 48));
+        eqMidF.setBounds (colRect (1).translated (0, 48));
+        eqHiF.setBounds (colRect (4).translated (0, 48));
     }
 
 private:
@@ -624,7 +635,7 @@ private:
         return Rectangle<int> (r.getX() + i * (w + 16), r.getY(), w, 38);
     }
 
-    HSlider target, speed, range, lo, hi;
+    HSlider target, speed, range, lo, hi, eqLoF, eqMidF, eqHiF;
     SegButtons mode;
 };
 
@@ -680,7 +691,7 @@ public:
         const float hz = SmplLvlProcessor::lowCutHzFromNorm (norm);
         g.setColour (th().ink);
         g.setFont (uiFont (12.0f, true));
-        g.drawText (hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz", Rectangle<float> (0, 6, (float) getWidth(), 16), Justification::centred);
+        g.drawText (hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz", Rectangle<float> (0, tr.getY() - 30, (float) getWidth(), 16), Justification::centred);
 
         g.setColour (th().edge);
         g.fillRoundedRectangle (tr, 3);
@@ -689,12 +700,10 @@ public:
 
         g.setColour (th().dim);
         g.setFont (uiFont (8.5f));
-        for (size_t k = 0; k < detents.size(); ++k)
-        {
-            const float x = tr.getX() + tr.getWidth() * detents[k];
+        {   // only 80 Hz is marked (the 40/60/100/120 notches still hold)
+            const float x = tr.getX() + tr.getWidth() * SmplLvlProcessor::lowCutNormFromHz (80.0f);
             g.fillRect (x - 0.5f, tr.getBottom() + 6, 1.0f, 4.0f);
-            if (k == 0 || k + 1 == detents.size())
-                g.drawText (k == 0 ? "40" : "120", Rectangle<float> (x - 12, tr.getBottom() + 10, 24, 10), Justification::centred);
+            g.drawText ("80", Rectangle<float> (x - 12, tr.getBottom() + 10, 24, 10), Justification::centred);
         }
 
         // cap
@@ -707,11 +716,6 @@ public:
         g.setColour (th().ink);
         g.fillRoundedRectangle (cx - 1, cap.getY() + 5, 2, 10, 1);
 
-        g.setFont (uiFont (11.0f));
-        g.setColour (th().dim);
-        const String t = "LOW CUT";
-        float w = 0; for (auto ch : t) w += GlyphArrangement::getStringWidth (g.getCurrentFont(), String::charToString (ch)) + 2;
-        Knob::drawSpaced (g, t, getWidth() / 2.0f - w / 2, 84, 14);
     }
 
     void mouseDown (const MouseEvent& e) override { att.beginGesture(); x0 = e.position.x; raw0 = toRaw (norm); }
@@ -724,7 +728,7 @@ public:
     void mouseDoubleClick (const MouseEvent&) override { att.setValueAsCompleteGesture (param.convertFrom0to1 (0.0f)); }
 
 private:
-    Rectangle<float> track() const { return { getWidth() / 2.0f - 55, 40, 110, 6 }; }
+    Rectangle<float> track() const { return { getWidth() / 2.0f - 40, getHeight() / 2.0f - 3, 80, 6 }; }
     float toVal (float r) const
     {
         float off = 0;
@@ -761,20 +765,15 @@ public:
         const auto tr = track();
         g.setColour (th().ink);
         g.setFont (uiFont (12.0f, true));
-        g.drawText (db <= -79.5f ? String ("OFF") : String (roundToInt (db)) + " dB", Rectangle<float> (0, 0, (float) getWidth(), 16), Justification::centred);
+        g.drawText (db <= -79.5f ? String ("OFF") : String (roundToInt (db)) + " dB", Rectangle<float> (0, tr.getY() - 22, (float) getWidth(), 16), Justification::centred);
 
         g.setColour (th().edge);
         g.fillRoundedRectangle (tr, 3);
         g.setColour (th().acc);
         g.fillRoundedRectangle (tr.withTop (tr.getBottom() - tr.getHeight() * n), 3);
 
-        g.setColour (th().dim);
-        g.setFont (uiFont (8.5f));
-        for (auto [frac, txt] : { std::pair<float, const char*> { 1.0f, "-20" }, { 0.5f, "-50" }, { 0.0f, "OFF" } })
-            g.drawText (txt, Rectangle<float> (tr.getRight() + 12, tr.getBottom() - tr.getHeight() * frac - 5, 30, 10), Justification::centredLeft);
-
         const float cy = tr.getBottom() - tr.getHeight() * n;
-        auto cap = Rectangle<float> (tr.getCentreX() - 15, cy - 7, 30, 14);
+        auto cap = Rectangle<float> (tr.getCentreX() - 12, cy - 6, 24, 12);
         g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
         g.fillRoundedRectangle (cap, 4);
         g.setColour (th().edge);
@@ -782,18 +781,6 @@ public:
         g.setColour (th().ink);
         g.fillRoundedRectangle (cap.getX() + 6, cy - 1, cap.getWidth() - 12, 2, 1);
 
-        // LED + label
-        g.setFont (uiFont (11.0f));
-        const String t = "GATE";
-        float w = 0; for (auto ch : t) w += GlyphArrangement::getStringWidth (g.getCurrentFont(), String::charToString (ch)) + 2;
-        const float lx = getWidth() / 2.0f - w / 2 + 7, ly = tr.getBottom() + 14;
-        const bool on = ledOn && ledOn();
-        auto led = Rectangle<float> (lx - 14, ly + 3, 8, 8);
-        if (on) { g.setColour (th().warn.withAlpha (0.4f)); g.fillEllipse (led.expanded (2)); }
-        g.setColour (on ? th().warn : th().ledOff);
-        g.fillEllipse (led);
-        g.setColour (th().dim);
-        Knob::drawSpaced (g, t, lx, ly, 14);
     }
 
     void mouseDown (const MouseEvent& e) override { att.beginGesture(); y0 = e.position.y; n0 = param.convertTo0to1 (db); }
@@ -806,7 +793,7 @@ public:
     void mouseDoubleClick (const MouseEvent&) override { att.setValueAsCompleteGesture (-80.0f); }
 
 private:
-    Rectangle<float> track() const { return { getWidth() / 2.0f - 3, 24, 6, 100 }; }
+    Rectangle<float> track() const { return { getWidth() / 2.0f - 3, getHeight() / 2.0f - 22, 5, 64 }; }
     RangedAudioParameter& param;
     ParameterAttachment att;
     float db = -80, y0 = 0, n0 = 0;
@@ -820,10 +807,26 @@ public:
     std::function<void()> onDragStart, onDragEnd;
     std::function<void (float xInParent)> onDrag;
     std::function<void (Rectangle<int>)> layout;
+    std::function<bool()> ledOn;
+    String title;
     bool dragging = false;
+    static constexpr int kTitleY = 140;   // same line in every module
 
     void paint (Graphics& g) override
     {
+        g.setFont (uiFont (11.0f));
+        float w = 0; for (auto ch : title) w += GlyphArrangement::getStringWidth (g.getCurrentFont(), String::charToString (ch)) + 2;
+        const float tx = getWidth() / 2.0f - w / 2;
+        if (ledOn)   // light sits outside the text so the title itself stays centred
+        {
+            const bool on = ledOn();
+            auto led = Rectangle<float> (tx - 13, kTitleY + 3.5f, 7, 7);
+            if (on) { g.setColour (th().warn.withAlpha (0.4f)); g.fillEllipse (led.expanded (2)); }
+            g.setColour (on ? th().warn : th().ledOff); g.fillEllipse (led);
+        }
+        g.setColour (th().dim);
+        Knob::drawSpaced (g, title, tx, (float) kTitleY, 14);
+
         const auto gr = grip().toFloat();
         if (hover || dragging) { g.setColour (th().ctl); g.fillRoundedRectangle (gr, 4); }
         g.setColour (dragging ? th().acc : (hover ? th().ink : th().dim));
@@ -859,6 +862,182 @@ public:
 private:
     Rectangle<int> grip() const { return { getWidth() / 2 - 14, 0, 28, 16 }; }
     bool hover = false;
+};
+
+// ---------------------------------------------------------------- small vertical meter beside a module's control
+class MeterBar final : public Component, Themed
+{
+public:
+    enum Mode { level, centre, reduction };
+    MeterBar (SmplLvlEditor& e, Mode m, float maxDb) : Themed (e), mode (m), range (maxDb) { setInterceptsMouseClicks (false, false); }
+    float value = 0; bool highlight = false;
+
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (th().edge); g.fillRoundedRectangle (r, 3);
+        const float h = r.getHeight();
+        g.setColour (mode == level ? (highlight ? th().warn : th().dim) : th().acc);
+        if (mode == level)      { const float f = jlimit (0.0f, 1.0f, (value + range) / range); g.fillRoundedRectangle (r.withTop (r.getBottom() - h * f), 3); }
+        else if (mode == centre){ const float f = jlimit (-1.0f, 1.0f, value / range) * h / 2; g.fillRect (r.getX(), f >= 0 ? r.getCentreY() - f : r.getCentreY(), r.getWidth(), std::abs (f));
+                                  g.setColour (th().ink); g.fillRect (r.getX() - 2, r.getCentreY() - 0.5f, r.getWidth() + 4, 1.0f); }
+        else                    { const float f = jlimit (0.0f, 1.0f, value / range); g.fillRoundedRectangle (r.withHeight (h * f), 3); }
+    }
+private:
+    Mode mode; float range;
+};
+
+// ---------------------------------------------------------------- EQ band: up/down slider, 0 dB in the middle
+class BiSlider final : public Component, Themed
+{
+public:
+    BiSlider (SmplLvlEditor& e, RangedAudioParameter& p, String lbl)
+        : Themed (e), param (p), label (std::move (lbl)), att (p, [this] (float v) { db = v; repaint(); }, nullptr)
+    { att.sendInitialUpdate(); setMouseCursor (MouseCursor::UpDownResizeCursor); }
+
+    void paint (Graphics& g) override
+    {
+        const auto tr = track();
+        const float n = param.convertTo0to1 (db), cy = tr.getBottom() - tr.getHeight() * n, mid = tr.getCentreY();
+        g.setColour (th().edge); g.fillRoundedRectangle (tr, 2);
+        g.setColour (th().dim); g.fillRect (tr.getCentreX() - 6, mid - 0.5f, 12.0f, 1.0f);
+        g.setColour (th().acc); g.fillRect (tr.getX(), jmin (cy, mid), tr.getWidth(), std::abs (cy - mid));
+        auto cap = Rectangle<float> (tr.getCentreX() - 9, cy - 5, 18, 10);
+        g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
+        g.fillRoundedRectangle (cap, 3); g.setColour (th().edge); g.drawRoundedRectangle (cap, 3, 1);
+        g.setColour (th().dim); g.setFont (uiFont (8.0f));
+        g.drawText (label, Rectangle<float> (0, tr.getBottom() + 6, (float) getWidth(), 10), Justification::centred);
+    }
+    void mouseDown (const MouseEvent& e) override { att.beginGesture(); y0 = e.position.y; n0 = param.convertTo0to1 (db); }
+    void mouseDrag (const MouseEvent& e) override
+    {
+        float n = n0 + (y0 - e.position.y) / (track().getHeight() * (e.mods.isShiftDown() ? 4.0f : 1.0f));
+        if (std::abs (n - 0.5f) < 0.015f) n = 0.5f;   // gentle snap at 0 dB
+        att.setValueAsPartOfGesture (param.convertFrom0to1 (jlimit (0.0f, 1.0f, n)));
+    }
+    void mouseUp (const MouseEvent&) override { att.endGesture(); }
+    void mouseDoubleClick (const MouseEvent&) override { att.setValueAsCompleteGesture (0.0f); }
+    void mouseWheelMove (const MouseEvent&, const MouseWheelDetails& w) override { att.setValueAsCompleteGesture (jlimit (-12.0f, 12.0f, db + (w.deltaY > 0 ? 0.5f : -0.5f))); }
+
+private:
+    Rectangle<float> track() const { return { getWidth() / 2.0f - 2, 8, 4, (float) getHeight() - 30 }; }
+    RangedAudioParameter& param; String label; ParameterAttachment att; float db = 0, y0 = 0, n0 = 0;
+};
+
+// ---------------------------------------------------------------- small text readout (LEVEL gain, EQ bands)
+class Readout final : public Component, Themed
+{
+public:
+    explicit Readout (SmplLvlEditor& e) : Themed (e) { setInterceptsMouseClicks (false, false); }
+    std::function<String()> text;
+    void paint (Graphics& g) override { g.setColour (th().dim); g.setFont (uiFont (10.5f, true)); g.drawText (text ? text() : String(), getLocalBounds(), Justification::centred); }
+};
+
+// ---------------------------------------------------------------- shared spectrum: input fill, output line, one tonal-change line
+class Spectrum final : public Component, Themed
+{
+public:
+    static constexpr int kOrder = 13, N = 1 << kOrder;   // 8192-point FFT (5.9 Hz bins at 48 kHz)
+    explicit Spectrum (SmplLvlEditor& e) : Themed (e), fft (kOrder), win ((size_t) N, juce::dsp::WindowingFunction<float>::hann, false)
+    {
+        setInterceptsMouseClicks (false, false);
+        ringIn.assign ((size_t) N, 0); ringOut.assign ((size_t) N, 0); data.assign ((size_t) N * 2, 0);
+        for (auto* m : { &magIn, &magOut }) m->assign ((size_t) N / 2 + 1, -120.0);
+        cumIn.assign ((size_t) N / 2 + 2, 0); cumOut.assign ((size_t) N / 2 + 2, 0);
+    }
+    std::function<double (double)> tonal;   // dB of the combined tonal processing at f
+    String zoomLabel;
+    double sr = 48000, wantLo = 20, wantHi = 20000;
+    bool flatLine = false;
+
+    void push (const float* in, const float* out, int n)
+    {
+        for (int i = 0; i < n; ++i) { ringIn[(size_t) wpos] = in[i]; ringOut[(size_t) wpos] = out[i]; wpos = (wpos + 1) % N; }
+    }
+
+    void analyse()
+    {
+        auto run = [&] (const std::vector<float>& ring, std::vector<double>& mag, std::vector<double>& cum)
+        {
+            for (int i = 0; i < N; ++i) data[(size_t) i] = ring[(size_t) ((wpos + i) % N)];
+            win.multiplyWithWindowingTable (data.data(), (size_t) N);
+            fft.performFrequencyOnlyForwardTransform (data.data(), true);
+            for (int k = 1; k <= N / 2; ++k)
+            {
+                const double db = 20 * std::log10 (data[(size_t) k] / (N / 4.0) + 1e-7);
+                double& m = mag[(size_t) k];
+                m = db > m ? m * 0.4 + db * 0.6 : m * 0.85 + db * 0.15;   // fast rise, slower fall
+            }
+            cum[0] = 0;
+            for (int k = 0; k <= N / 2; ++k) cum[(size_t) k + 1] = cum[(size_t) k] + std::pow (10.0, mag[(size_t) jmax (1, k)] / 10);
+        };
+        run (ringIn, magIn, cumIn);
+        run (ringOut, magOut, cumOut);
+        // glide toward the wanted zoom range
+        z0 *= std::pow (wantLo / z0, 0.18); z1 *= std::pow (wantHi / z1, 0.18);
+        repaint();
+    }
+
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (th().well); g.fillRoundedRectangle (r, 8);
+        const float W = r.getWidth(), H = r.getHeight(), x0 = r.getX(), y0 = r.getY();
+        auto F = [&] (float x) { return z0 * std::pow (z1 / z0, (double) (x - x0) / W); };
+        auto X = [&] (double f) { return x0 + (float) (std::log (f / z0) / std::log (z1 / z0)) * W; };
+        auto Y = [&] (double db) { return y0 + H - 10 - (float) ((db + 90) / 78) * (H - 16); };
+        auto Yc = [&] (double db) { return y0 + H / 2 - (float) (db / 15) * (H / 2 - 12); };
+
+        g.setFont (uiFont (9.5f));
+        for (double f : { 20.0, 30.0, 50.0, 100.0, 200.0, 300.0, 500.0, 1000.0, 2000.0, 3000.0, 5000.0, 10000.0, 20000.0 })
+        {
+            const float x = X (f); if (x < x0 + 8 || x > x0 + W - 8) continue;
+            g.setColour (th().ink.withAlpha (0.06f)); g.fillRect (x, y0, 1.0f, H - 12);
+            g.setColour (th().dim); g.drawText (f >= 1000 ? String (f / 1000, 0) + "k" : String ((int) f), Rectangle<float> (x - 16, y0 + H - 12, 32, 11), Justification::centred);
+        }
+        Path in, out, tl;
+        for (float x = x0; x <= x0 + W; x += 1.5f)
+        {
+            const double f = F (x);
+            const float yi = Y (level (f, magIn, cumIn)), yo = Y (level (f, magOut, cumOut));
+            if (x == x0) { in.startNewSubPath (x, yi); out.startNewSubPath (x, yo); } else { in.lineTo (x, yi); out.lineTo (x, yo); }
+            const float yt = Yc (flatLine || ! tonal ? 0.0 : jlimit (-15.0, 15.0, tonal (f)));
+            if (x == x0) tl.startNewSubPath (x, yt); else tl.lineTo (x, yt);
+        }
+        Path fill (in); fill.lineTo (x0 + W, y0 + H); fill.lineTo (x0, y0 + H); fill.closeSubPath();
+        g.setColour (th().ink.withAlpha (0.11f)); g.fillPath (fill);
+        g.setColour (th().ink); g.strokePath (out, PathStrokeType (1.3f));
+        Path tf (tl); tf.lineTo (x0 + W, Yc (0)); tf.lineTo (x0, Yc (0)); tf.closeSubPath();
+        g.setColour (th().acc.withAlpha (0.08f)); g.fillPath (tf);
+        g.setColour (th().acc); g.strokePath (tl, PathStrokeType (2.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (th().dim); g.setFont (uiFont (10.0f));
+        g.drawText (zoomLabel.isEmpty() ? String ("20 Hz - 20 kHz") : zoomLabel, Rectangle<float> (x0 + 8, y0 + 5, 240, 14), Justification::centredLeft);
+    }
+
+private:
+    // Catmull-Rom between bins where they are sparse (low end); power average over the fractional-octave width otherwise
+    double level (double f, const std::vector<double>& mag, const std::vector<double>& cum) const
+    {
+        const double w = jmin (1.0 / 6, 1.0 / 12 + jmax (0.0, std::log2 (f / 1000)) / 12 * (1.0 / 6 - 1.0 / 12) * 2.5);
+        const double k0 = f * std::pow (2.0, -w / 2) * N / sr, k1 = f * std::pow (2.0, w / 2) * N / sr;
+        if (k1 - k0 < 2)
+        {
+            const double kf = f * N / sr; const int k = (int) kf; const double u = kf - k;
+            auto M = [&] (int i) { return mag[(size_t) jlimit (1, N / 2, i)]; };
+            if (k < 1) return M (1);
+            const double p0 = M (k - 1), p1 = M (k), p2 = M (k + 1), p3 = M (k + 2);
+            return p1 + 0.5 * u * (p2 - p0 + u * (2 * p0 - 5 * p1 + 4 * p2 - p3 + u * (3 * (p1 - p2) + p3 - p0)));
+        }
+        const int a = jmax (1, (int) std::floor (k0)), b = jmin (N / 2, (int) std::ceil (k1));
+        return 10 * std::log10 ((cum[(size_t) b + 1] - cum[(size_t) a]) / (b - a + 1) + 1e-20);
+    }
+
+    juce::dsp::FFT fft;
+    juce::dsp::WindowingFunction<float> win;
+    std::vector<float> ringIn, ringOut, data;
+    std::vector<double> magIn, magOut, cumIn, cumOut;
+    int wpos = 0;
+    double z0 = 20, z1 = 20000;
 };
 
 // ---------------------------------------------------------------- view settings popup (theme + accent hue)
@@ -934,9 +1113,24 @@ private:
 } // namespace ui
 
 // ================================================================ editor
-static constexpr int kW = 760, kH = 528, kAdvH = 132;
+// Layout D: shared spectrum on top, eight equal chain slots below. Every slot has the same rows:
+// grip (0-16) / control area (18-106, centred) / buttons or readout (110-132) / title (140).
+static constexpr int kW = 840, kH = 436, kAdvH = 136;
 static constexpr float kMinScale = 0.6f, kMaxScale = 2.0f;
-static constexpr int kSlotX = 30, kSlotW = 116, kSlotY = 330, kSlotH = 182;   // six equal chain slots
+static constexpr int kPad = 24, kSlotY = 244, kSlotH = 158;
+static constexpr int kKnob = 54;
+static int slotW() { return (kW - 2 * kPad) / smpl::kNumModules; }
+
+namespace
+{
+double biquadMagDb (const smpl::Biquad& c, double f, double sr)
+{
+    const double w = 2 * MathConstants<double>::pi * f / sr, cw = std::cos (w), c2 = std::cos (2 * w), sw = std::sin (w), s2 = std::sin (2 * w);
+    const double nr = c.b0 + c.b1 * cw + c.b2 * c2, ni = -(c.b1 * sw + c.b2 * s2);
+    const double dr = 1 + c.a1 * cw + c.a2 * c2, di = -(c.a1 * sw + c.a2 * s2);
+    return 10 * std::log10 ((nr * nr + ni * ni) / (dr * dr + di * di) + 1e-30);
+}
+}
 
 SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), proc (p)
 {
@@ -964,71 +1158,93 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     matchBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::match);
     matchBtn->accentWhenOn = true;
 
-    inMeter = std::make_unique<ui::TrimMeter> (*this, *s.getParameter (ids::inGain), "IN", true);
+    inMeter = std::make_unique<ui::TrimMeter> (*this, *s.getParameter (ids::inGain), "IN", false);
     outMeter = std::make_unique<ui::TrimMeter> (*this, *s.getParameter (ids::outGain), "OUT", false);
-    gainMeter = std::make_unique<ui::GainMeter> (*this);
-    graph = std::make_unique<ui::Graph> (*this);
+    spectrum = std::make_unique<ui::Spectrum> (*this);
 
+    // ---- module controls
+    auto mkKnob = [this] (RangedAudioParameter& prm, Knob::Fmt f)
+    {
+        auto k = std::make_unique<Knob> (*this, prm, "", false, std::move (f));
+        k->size = kKnob; k->showLabel = false; return k;
+    };
     std::vector<float> lcDetents;
     for (float hz : { 40.0f, 60.0f, 80.0f, 100.0f, 120.0f }) lcDetents.push_back (SmplLvlProcessor::lowCutNormFromHz (hz));
     lowCut = std::make_unique<ui::LowCutSlider> (*this, *s.getParameter (ids::lowCut), lcDetents);
     gate = std::make_unique<ui::GateFader> (*this, *s.getParameter (ids::gate));
-    gate->ledOn = [this] { return proc.engine.tele.gated.load(); };
-    level = std::make_unique<Knob> (*this, *s.getParameter (ids::level), "Level", false,
-                                    [] (float v) { return String (roundToInt (v * 100)) + "%"; });
-    shape = std::make_unique<Knob> (*this, *s.getParameter (ids::shape), "Shape", false,
-                                    [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
-    comp = std::make_unique<Knob> (*this, *s.getParameter (ids::comp), "Comp", false,
-                                   [] (float v) { return v < 0.002f ? String ("OFF") : String (roundToInt (v * 40)); });
-    comp->ledOn = [this] { return proc.engine.tele.compGr.load() > 1.0f; };
-    compAuto = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::compAuto), "AUTO", "MANUAL");
+    gateMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::level, 80.0f);
+    level = mkKnob (*s.getParameter (ids::level), [] (float v) { return String (roundToInt (v * 100)) + "%"; });
+    levelMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::centre, 14.0f);
+    levelRead = std::make_unique<ui::Readout> (*this);
+    levelRead->text = [this] { const float g = proc.engine.tele.gainDb.load(); return (g > 0 ? "+" : "") + String (g, 1) + " dB"; };
+    shape = mkKnob (*s.getParameter (ids::shape), [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
     toneSel = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::tone), StringArray { "BR", "PI", "WH", "VO" });
     toneSel->onBg = { Colour (0xff8a5a34), Colour (0xffff8fb3), Colour (0xfff4f4f6), Colour (0xff9887ef) };
     toneSel->onFg = { Colours::white, Colour (0xff3a0d1c), Colour (0xff1b1d22), Colours::white };
+    deessAmt = mkKnob (*s.getParameter (ids::deess), [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
+    auto* dtp = s.getParameter (ids::deessThresh);
+    deessThr = mkKnob (*dtp, [dtp] (float v) { return String (roundToInt (dtp->convertFrom0to1 (v))) + " dB"; });
+    deessMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::reduction, 14.0f);
+    deessMode = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::deessSmart), "SMART", "MANUAL");
+    comp = mkKnob (*s.getParameter (ids::comp), [] (float v) { return v < 0.002f ? String ("OFF") : String (roundToInt (v * 40)); });
+    compMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::reduction, 20.0f);
+    compAuto = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::compAuto), "AUTO", "MANUAL");
+    eqLo = std::make_unique<ui::BiSlider> (*this, *s.getParameter (ids::eqLow), "LOW");
+    eqMid = std::make_unique<ui::BiSlider> (*this, *s.getParameter (ids::eqMid), "MID");
+    eqHi = std::make_unique<ui::BiSlider> (*this, *s.getParameter (ids::eqHigh), "HIGH");
+    eqRead = std::make_unique<ui::Readout> (*this);
+    eqRead->text = [this]
+    {
+        auto f = [this] (const char* id) { const float v = proc.apvts.getRawParameterValue (id)->load(); return (v > 0.05f ? "+" : "") + String (roundToInt (v)); };
+        return f (ids::eqLow) + " / " + f (ids::eqMid) + " / " + f (ids::eqHigh);
+    };
+    satKnob = mkKnob (*s.getParameter (ids::sat), [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
+    satSel = std::make_unique<ui::SegButtons> (*this, *s.getParameter (ids::satMode), StringArray { "EV", "OD", "CR" });
 
-    // chain slots: each module lives in a slot that can be dragged by its grip
+    // ---- chain slots (drag by the grip to reorder)
+    static const char* titles[smpl::kNumModules] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "COMP", "DE-ESS", "EQ", "SAT" };
     for (int id = 0; id < smpl::kNumModules; ++id)
     {
         auto sl = std::make_unique<ui::Slot> (*this);
+        sl->title = titles[id];
         sl->onDragStart = [this, id] { dragId = id; };
         sl->onDrag = [this, id] (float x) { dragSlot (id, x); };
         sl->onDragEnd = [this] { dragId = -1; layoutSlots (true); content.repaint(); };
         slots[(size_t) id] = std::move (sl);
     }
+    slots[smpl::kGate]->ledOn = [this] { return proc.engine.tele.gated.load(); };
+    slots[smpl::kComp]->ledOn = [this] { return proc.engine.tele.compGr.load() > 1.0f; };
+
+    const auto ctrl = [] (Rectangle<int> r) { return r.withY (18).withHeight (88); };
+    const auto sub = [] (Rectangle<int> r, int w) { return Rectangle<int> (r.getCentreX() - w / 2, 111, w, 19); };
+    const auto meterAt = [] (Rectangle<int> r, int halfWidth, int h) { return Rectangle<int> (r.getCentreX() + halfWidth + 15, 18 + 44 - h / 2, 5, h); };
+
     auto& sLC = *slots[smpl::kLowCut]; sLC.addAndMakeVisible (*lowCut);
-    sLC.layout = [this] (Rectangle<int> r) { lowCut->setBounds (r.withTrimmedTop (18).withHeight (110)); };
-    auto& sG = *slots[smpl::kGate]; sG.addAndMakeVisible (*gate);
-    sG.layout = [this] (Rectangle<int> r) { gate->setBounds (r.withTrimmedTop (16).withHeight (156)); };
-    auto& sL = *slots[smpl::kLevel]; sL.addAndMakeVisible (*level);
-    sL.layout = [this] (Rectangle<int> r) { level->setBounds (r.withTrimmedTop (16).withHeight (114)); };
+    sLC.layout = [this, ctrl] (Rectangle<int> r) { lowCut->setBounds (ctrl (r)); };
+    auto& sG = *slots[smpl::kGate]; sG.addAndMakeVisible (*gate); sG.addAndMakeVisible (*gateMeter);
+    sG.layout = [this, ctrl, meterAt] (Rectangle<int> r) { gate->setBounds (ctrl (r)); gateMeter->setBounds (meterAt (r, 3, 64).translated (0, 10)); };
+    auto& sL = *slots[smpl::kLevel]; sL.addAndMakeVisible (*level); sL.addAndMakeVisible (*levelMeter); sL.addAndMakeVisible (*levelRead);
+    sL.layout = [this, ctrl, sub, meterAt] (Rectangle<int> r) { level->setBounds (ctrl (r)); levelMeter->setBounds (meterAt (r, kKnob / 2 + 3, 56)); levelRead->setBounds (sub (r, r.getWidth())); };
     auto& sS = *slots[smpl::kShape]; sS.addAndMakeVisible (*shape); sS.addAndMakeVisible (*toneSel);
-    sS.layout = [this] (Rectangle<int> r) { shape->setBounds (r.withTrimmedTop (16).withHeight (114)); toneSel->setBounds (r.getCentreX() - 54, 136, 108, 20); };
-    auto& sC = *slots[smpl::kComp]; sC.addAndMakeVisible (*comp); sC.addAndMakeVisible (*compAuto);
-    sC.layout = [this] (Rectangle<int> r) { comp->setBounds (r.withTrimmedTop (16).withHeight (114)); compAuto->setBounds (r.getCentreX() - 35, 136, 70, 20); };
-    // de-esser: SMART (spectral, amount) or MANUAL (classic wideband, threshold)
-    deessAmt = std::make_unique<Knob> (*this, *s.getParameter (ids::deess), "De-Ess", false,
-                                       [] (float v) { return v < 0.005f ? String ("OFF") : String (roundToInt (v * 100)) + "%"; });
-    auto* dtp = s.getParameter (ids::deessThresh);
-    deessThr = std::make_unique<Knob> (*this, *dtp, "De-Ess", false, [dtp] (float v) { return String (roundToInt (dtp->convertFrom0to1 (v))) + " dB"; });
-    deessAmt->ledOn = deessThr->ledOn = [this] { return proc.engine.tele.deessGr.load() > 1.0f; };
-    deessMode = std::make_unique<ui::ToggleBtn> (*this, *s.getParameter (ids::deessSmart), "SMART", "MANUAL");
-    auto& sD = *slots[smpl::kDeEss]; sD.addAndMakeVisible (*deessAmt); sD.addChildComponent (*deessThr); sD.addAndMakeVisible (*deessMode);
-    sD.layout = [this] (Rectangle<int> r)
-    {
-        deessAmt->setBounds (r.withTrimmedTop (16).withHeight (114));
-        deessThr->setBounds (r.withTrimmedTop (16).withHeight (114));
-        deessMode->setBounds (r.getCentreX() - 35, 136, 70, 20);
-    };
+    sS.layout = [this, ctrl, sub] (Rectangle<int> r) { shape->setBounds (ctrl (r)); toneSel->setBounds (sub (r, 86)); };
+    auto& sD = *slots[smpl::kDeEss]; sD.addAndMakeVisible (*deessAmt); sD.addChildComponent (*deessThr); sD.addAndMakeVisible (*deessMeter); sD.addAndMakeVisible (*deessMode);
+    sD.layout = [this, ctrl, sub, meterAt] (Rectangle<int> r)
+    { deessAmt->setBounds (ctrl (r)); deessThr->setBounds (ctrl (r)); deessMeter->setBounds (meterAt (r, kKnob / 2 + 3, 56)); deessMode->setBounds (sub (r, 62)); };
+    auto& sC = *slots[smpl::kComp]; sC.addAndMakeVisible (*comp); sC.addAndMakeVisible (*compMeter); sC.addAndMakeVisible (*compAuto);
+    sC.layout = [this, ctrl, sub, meterAt] (Rectangle<int> r) { comp->setBounds (ctrl (r)); compMeter->setBounds (meterAt (r, kKnob / 2 + 3, 56)); compAuto->setBounds (sub (r, 62)); };
+    auto& sE = *slots[smpl::kEq]; for (auto* b : { eqLo.get(), eqMid.get(), eqHi.get() }) sE.addAndMakeVisible (*b); sE.addAndMakeVisible (*eqRead);
+    sE.layout = [this, sub] (Rectangle<int> r)
+    { int x = r.getCentreX() - 40; for (auto* b : { eqLo.get(), eqMid.get(), eqHi.get() }) { b->setBounds (x, 22, 26, 84); x += 27; } eqRead->setBounds (sub (r, r.getWidth())); };
+    auto& sT = *slots[smpl::kSat]; sT.addAndMakeVisible (*satKnob); sT.addAndMakeVisible (*satSel);
+    sT.layout = [this, ctrl, sub] (Rectangle<int> r) { satKnob->setBounds (ctrl (r)); satSel->setBounds (sub (r, 88)); };
     order = proc.getOrder();
 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
     viewPopup = std::make_unique<ui::ViewPopup> (*this);
 
-    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), matchBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(),
-                                                            gainMeter.get(), graph.get() })
+    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), matchBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(), spectrum.get() })
         content.addAndMakeVisible (c);
     for (auto& sl : slots) content.addAndMakeVisible (*sl);
-    cogBtn->toFront (false);
     content.addChildComponent (advanced.get());
     content.addChildComponent (viewPopup.get());
 
@@ -1051,13 +1267,18 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     cogBtn->onClick = [this] { advanced->setVisible (! advanced->isVisible()); cogBtn->on = advanced->isVisible(); layoutSize(); };
     viewBtn->onClick = [this] { viewPopup->setVisible (! viewPopup->isVisible()); viewBtn->on = viewPopup->isVisible(); viewPopup->toFront (false); repaint(); };
 
+    proc.analyzerWanted = true;
     setResizable (true, true);
     ready = true;
     layoutSize();
     startTimerHz (30);
 }
 
-SmplLvlEditor::~SmplLvlEditor() { stopTimer(); }
+SmplLvlEditor::~SmplLvlEditor()
+{
+    proc.analyzerWanted = false;
+    stopTimer();
+}
 
 int SmplLvlEditor::baseHeight() const { return kH + (advanced->isVisible() ? kAdvH : 0); }
 
@@ -1082,7 +1303,7 @@ void SmplLvlEditor::setView (bool l, float h)
     prefs->setValue ("hue", (double) hue);
     prefs->saveIfNeeded();
     repaint();
-    for (auto* c : getChildren()) c->repaint();
+    content.repaint();
     viewPopup->repaint();
 }
 
@@ -1119,44 +1340,51 @@ void SmplLvlEditor::paintContent (Graphics& g)
         {
             const auto s = String::charToString (ch);
             const float w = GlyphArrangement::getStringWidth (g.getCurrentFont(), s);
-            g.drawText (s, Rectangle<float> (x, 22, w + 2, 30), Justification::centredLeft, false);
+            g.drawText (s, Rectangle<float> (x, 18, w + 2, 30), Justification::centredLeft, false);
             x += w + 3;
         }
     };
     draw (a, th.ink); draw (d, th.ink); draw (b, th.acc);
 
-    // chain: IN > slot > slot > ... > OUT
+    // spectrum legend
+    g.setFont (ui::uiFont (10.0f));
+    struct Item { const char* t; Colour c; float h; };
+    const Item items[] = { { "input", th.ink.withAlpha (0.25f), 7 }, { "output", th.ink, 3 }, { "tonal change", th.acc, 3 } };
+    float lw = 0; for (auto& it : items) lw += 22 + GlyphArrangement::getStringWidth (g.getCurrentFont(), it.t) + 14;
+    float lx = W / 2.0f - lw / 2;
+    for (auto& it : items)
+    {
+        g.setColour (it.c); g.fillRoundedRectangle (lx, 230 - it.h / 2, 14, it.h, 1.5f);
+        g.setColour (th.dim); g.drawText (it.t, Rectangle<float> (lx + 20, 223, 120, 14), Justification::centredLeft);
+        lx += 22 + GlyphArrangement::getStringWidth (g.getCurrentFont(), it.t) + 14;
+    }
+
+    // chain: IN > ... > OUT under the slots
+    const float ay = (float) (kSlotY + kSlotH + 2);
     g.setFont (ui::uiFont (9.0f));
     g.setColour (th.dim.withAlpha (0.7f));
-    g.drawText ("IN", Rectangle<float> (14, (float) kSlotY, 20, 12), Justification::centredLeft);
-    g.drawText ("OUT", Rectangle<float> ((float) W - 40, (float) kSlotY, 26, 12), Justification::centredRight);
-    g.setFont (ui::uiFont (13.0f));
+    g.drawText ("IN", Rectangle<float> ((float) kPad, ay, 30, 12), Justification::centredLeft);
+    g.drawText ("OUT", Rectangle<float> ((float) W - kPad - 30, ay, 30, 12), Justification::centredRight);
+    g.setFont (ui::uiFont (12.0f));
     for (int k = 1; k < smpl::kNumModules; ++k)
-        g.drawText (">", Rectangle<float> ((float) (kSlotX + k * kSlotW) - 8, (float) kSlotY, 16, 14), Justification::centred);
+        g.drawText (">", Rectangle<float> ((float) (kPad + k * slotW()) - 8, ay - 1, 16, 14), Justification::centred);
 }
 
 void SmplLvlEditor::layoutContent()
 {
-    const int pad = 26, W = content.getWidth(), H = content.getHeight();
-    viewBtn->setBounds (pad, 24, 28, 28);
-    bypassBtn->setBounds (W - pad - 28, 24, 28, 28);
-    matchBtn->setBounds (W - pad - 28 - 36, 24, 28, 28);
-    viewPopup->setBounds (pad, 58, 230, 94);
+    const int W = content.getWidth();
+    viewBtn->setBounds (kPad, 20, 28, 28);
+    bypassBtn->setBounds (W - kPad - 28, 20, 28, 28);
+    matchBtn->setBounds (W - kPad - 28 - 36, 20, 28, 28);
+    cogBtn->setBounds (W - kPad - 28 - 72, 20, 28, 28);
+    viewPopup->setBounds (kPad, 54, 230, 94);
 
-    // meters + graph
-    auto row = Rectangle<int> (pad, 66, W - 2 * pad, 260);
-    inMeter->setBounds (row.removeFromLeft (44));
-    row.removeFromLeft (10);
-    outMeter->setBounds (row.removeFromRight (44));
-    row.removeFromRight (10);
-    gainMeter->setBounds (row.removeFromRight (44));
-    row.removeFromRight (10);
-    graph->setBounds (row);
+    inMeter->setBounds (kPad, 58, 28, 160);
+    outMeter->setBounds (W - kPad - 28, 58, 28, 160);
+    spectrum->setBounds (kPad + 38, 58, W - 2 * kPad - 76, 160);
 
     layoutSlots (false);
-
-    advanced->setBounds (pad, kH - 18, W - 2 * pad - 44, kAdvH - 10);
-    cogBtn->setBounds (W - pad - 28, H - pad - 28, 28, 28);
+    advanced->setBounds (kPad, kH - 6, W - 2 * kPad, kAdvH - 10);
 }
 
 void SmplLvlEditor::layoutSlots (bool animate)
@@ -1166,7 +1394,7 @@ void SmplLvlEditor::layoutSlots (bool animate)
         const int id = order[(size_t) k];
         if (id == dragId) continue;
         auto& sl = *slots[(size_t) id];
-        const Rectangle<int> r (kSlotX + k * kSlotW, kSlotY, kSlotW, kSlotH);
+        const Rectangle<int> r (kPad + k * slotW(), kSlotY, slotW(), kSlotH);
         if (animate) Desktop::getInstance().getAnimator().animateComponent (&sl, r, 1.0f, 180, false, 1.0, 0.0);
         else sl.setBounds (r);
     }
@@ -1175,7 +1403,7 @@ void SmplLvlEditor::layoutSlots (bool animate)
 void SmplLvlEditor::dragSlot (int id, float x)
 {
     // the dragged slot follows the pointer; the others slide to make room
-    const int k = jlimit (0, smpl::kNumModules - 1, (int) std::floor ((x - kSlotX) / kSlotW));
+    const int k = jlimit (0, smpl::kNumModules - 1, (int) std::floor ((x - kPad) / slotW()));
     smpl::Order o {};
     int j = 0;
     for (int m : order) if (m != id) { if (j == k) o[(size_t) j++] = id; o[(size_t) j++] = m; }
@@ -1183,7 +1411,15 @@ void SmplLvlEditor::dragSlot (int id, float x)
     if (o != order) { order = o; proc.setOrder (order); layoutSlots (true); content.repaint(); }
     auto& sl = *slots[(size_t) id];
     Desktop::getInstance().getAnimator().cancelAnimation (&sl, false);
-    sl.setBounds (jlimit (kSlotX - 20, kSlotX + (smpl::kNumModules - 1) * kSlotW + 20, roundToInt (x) - kSlotW / 2), kSlotY, kSlotW, kSlotH);
+    sl.setBounds (jlimit (kPad - 20, kPad + (smpl::kNumModules - 1) * slotW() + 20, roundToInt (x) - slotW() / 2), kSlotY, slotW(), kSlotH);
+}
+
+int SmplLvlEditor::focusModule() const
+{
+    if (dragId >= 0) return -1;
+    for (int id = 0; id < smpl::kNumModules; ++id)
+        if (slots[(size_t) id]->isMouseOverOrDragging (true)) return id;
+    return -1;
 }
 
 void SmplLvlEditor::timerCallback()
@@ -1191,23 +1427,62 @@ void SmplLvlEditor::timerCallback()
     if (dragId < 0 && proc.getOrder() != order) { order = proc.getOrder(); layoutSlots (true); content.repaint(); }   // host/state changes
     auto& t = proc.engine.tele;
     auto& s = proc.apvts;
-    const float target = s.getRawParameterValue (ids::target)->load();
-    const float gateDb = s.getRawParameterValue (ids::gate)->load();
-    const bool active = t.inDb.load() > -100;
+    auto P = [&] (const char* id) { return s.getRawParameterValue (id)->load(); };
 
-    inMeter->levelDb = t.inDb; inMeter->targetDb = target; inMeter->gateDb = gateDb;
-    outMeter->levelDb = t.outDb; outMeter->targetDb = target;
-    gainMeter->gainDb = t.gainDb + t.compGain;
-    graph->targetDb = target; graph->gateDb = gateDb;
-    graph->push ({ t.detDb.load(), t.gainDb.load() + t.compGain.load(), active && ! bypassed });
-    graph->showBands = t.shaperOn.load();
-    graph->numBands = t.numBands.load();
-    for (int i = 0; i < graph->numBands; ++i) { graph->bands[(size_t) i] = t.band[(size_t) i]; graph->bandHz[(size_t) i] = t.bandHz[(size_t) i]; }
+    // ---- analyzer: pull the audio feed, then FFT
+    {
+        auto& f = proc.specFifo;
+        int s1, n1, s2, n2;
+        f.prepareToRead (f.getNumReady(), s1, n1, s2, n2);
+        if (n1 > 0) spectrum->push (proc.specIn.data() + s1, proc.specOut.data() + s1, n1);
+        if (n2 > 0) spectrum->push (proc.specIn.data() + s2, proc.specOut.data() + s2, n2);
+        f.finishedRead (n1 + n2);
+    }
+    const double sr = proc.getSampleRateForUi();
+    spectrum->sr = sr;
+
+    // ---- one tonal-change line: low cut + shaper (its live band gains) + de-ess + EQ
+    {
+        const float lc = SmplLvlProcessor::lowCutHzFromNorm (P (ids::lowCut));
+        smpl::Biquad hp; if (lc > 0) hp.highPass (sr, lc, .707);
+        std::array<smpl::Biquad, 8> bands; int nb = t.numBands.load();
+        for (int b = 0; b < nb; ++b) bands[(size_t) b].peak (sr, t.bandHz[(size_t) b], t.shaperOn.load() ? t.band[(size_t) b].load() : 0.0, 1.0);
+        const double de = t.deessGr.load();
+        const float el = P (ids::eqLow), em = P (ids::eqMid), eh = P (ids::eqHigh), fl = P (ids::eqLoHz), fm = P (ids::eqMidHz), fh = P (ids::eqHiHz);
+        spectrum->tonal = [=] (double f)
+        {
+            double db = 0;
+            if (lc > 0) db += 2 * biquadMagDb (hp, f, sr);
+            for (int b = 0; b < nb; ++b) db += biquadMagDb (bands[(size_t) b], f, sr);
+            if (de > 0.01) db -= de * jlimit (0.0, 1.0, (f - 3500) / 1500) * (f > 15000 ? jmax (0.0, 1 - (f - 15000) / 5000) : 1.0);
+            if (std::abs (el) + std::abs (em) + std::abs (eh) > 0.05f) db += smpl::Eq3::responseDb (f, sr, el, em, eh, fl, fm, fh);
+            return db;
+        };
+        spectrum->flatLine = bypassed;
+    }
+    // ---- zoom to the module under the mouse
+    {
+        static const double lo[smpl::kNumModules] = { 20, 20, 20, 80, 20, 2500, 30, 20 }, hi[smpl::kNumModules] = { 400, 20000, 20000, 16000, 20000, 20000, 16000, 20000 };
+        static const char* names[smpl::kNumModules] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "COMP", "DE-ESS", "EQ", "SAT" };
+        const int fm = focusModule();
+        spectrum->wantLo = fm >= 0 ? lo[fm] : 20; spectrum->wantHi = fm >= 0 ? hi[fm] : 20000;
+        spectrum->zoomLabel = fm >= 0 && (lo[fm] > 20 || hi[fm] < 20000)
+                                ? String (names[fm]) + "  " + String (roundToInt (lo[fm])) + " Hz - " + (hi[fm] >= 1000 ? String (hi[fm] / 1000, 1) + " kHz" : String (roundToInt (hi[fm])) + " Hz")
+                                : String();
+    }
+    spectrum->analyse();
+
+    // ---- meters and readouts
+    inMeter->levelDb = t.inDb; inMeter->targetDb = P (ids::target);
+    outMeter->levelDb = t.outDb; outMeter->targetDb = P (ids::target);
+    gateMeter->value = t.detDb; gateMeter->highlight = t.gated.load();
+    levelMeter->value = t.gainDb; deessMeter->value = t.deessGr; compMeter->value = t.compGr;
     advanced->gainDb = t.gainDb; advanced->inputDb = t.detDb;
-
-    const bool smartDe = s.getRawParameterValue (ids::deessSmart)->load() > 0.5f;
+    const bool smartDe = P (ids::deessSmart) > 0.5f;
     if (deessAmt->isVisible() != smartDe) { deessAmt->setVisible (smartDe); deessThr->setVisible (! smartDe); }
-    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gainMeter.get(), graph.get(), gate.get(), comp.get(), deessAmt.get(), deessThr.get() })
+
+    for (Component* c : std::initializer_list<Component*> { inMeter.get(), outMeter.get(), gateMeter.get(), levelMeter.get(), deessMeter.get(), compMeter.get(),
+                                                            levelRead.get(), eqRead.get(), slots[smpl::kGate].get(), slots[smpl::kComp].get() })
         c->repaint();
     if (advanced->isVisible()) advanced->repaint();
 }

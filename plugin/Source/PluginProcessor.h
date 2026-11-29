@@ -8,7 +8,9 @@ namespace ids
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
                           lowCut = "lowCut", shape = "shape", tone = "tone",
                           target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
-                          comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass";
+                          comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass",
+                          eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz",
+                          sat = "sat", satMode = "satMode";
 }
 
 class SmplLvlProcessor final : public juce::AudioProcessor
@@ -47,6 +49,13 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // Analyzer feed: mono input (before processing) and output, pushed by the audio thread, read by the editor.
+    static constexpr int kSpecFifo = 1 << 15;
+    juce::AbstractFifo specFifo { kSpecFifo };
+    std::vector<float> specIn = std::vector<float> ((size_t) kSpecFifo), specOut = std::vector<float> ((size_t) kSpecFifo);
+    std::atomic<bool> analyzerWanted { false };   // only fed while the editor is open
+    double getSampleRateForUi() const { return getSampleRate() > 0 ? getSampleRate() : 48000.0; }
+
     // Signal-chain order (module ids from smpl::Module). Saved with the session; read lock-free by the audio thread.
     smpl::Order getOrder() const;
     void setOrder (const smpl::Order& o);   // message thread
@@ -67,6 +76,8 @@ private:
         std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
         std::atomic<float>* comp; std::atomic<float>* compAuto;
         std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessSmart; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
+        std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
+        std::atomic<float>* sat; std::atomic<float>* satMode;
     } raw {};
     std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };
     static uint32_t pack (const smpl::Order& o) { uint32_t v = 0; for (int k = 0; k < smpl::kNumModules; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }

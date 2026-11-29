@@ -39,6 +39,18 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     p.push_back (std::make_unique<P> (ParameterID { ids::deessThresh, 1 }, "De-Ess Threshold", NormalisableRange<float> (-60, 0, 0.1f), -35.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::deessSmart, 1 }, "De-Ess Smart", true));
+    auto eqDb = [] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " dB"; };
+    auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
+    for (auto [id, name] : { std::pair<const char*, const char*> { ids::eqLow, "EQ Low" }, { ids::eqMid, "EQ Mid" }, { ids::eqHigh, "EQ High" } })
+        p.push_back (std::make_unique<P> (ParameterID { id, 1 }, name, NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
+    { NormalisableRange<float> r (40, 400); r.setSkewForCentre (120);
+      p.push_back (std::make_unique<P> (ParameterID { ids::eqLoHz, 1 }, "EQ Low Freq", r, 120.0f, A().withStringFromValueFunction (hz))); }
+    { NormalisableRange<float> r (300, 6000); r.setSkewForCentre (1500);
+      p.push_back (std::make_unique<P> (ParameterID { ids::eqMidHz, 1 }, "EQ Mid Freq", r, 1500.0f, A().withStringFromValueFunction (hz))); }
+    { NormalisableRange<float> r (3000, 18000); r.setSkewForCentre (10000);
+      p.push_back (std::make_unique<P> (ParameterID { ids::eqHiHz, 1 }, "EQ High Freq", r, 10000.0f, A().withStringFromValueFunction (hz))); }
+    p.push_back (std::make_unique<P> (ParameterID { ids::sat, 1 }, "Saturation", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::satMode, 1 }, "Saturation Mode", StringArray { "Even", "Odd", "Crush" }, 0));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -58,7 +70,10 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::shapeRange), apvts.getRawParameterValue (ids::shapeDynamic), apvts.getRawParameterValue (ids::shapeLo), apvts.getRawParameterValue (ids::shapeHi),
             apvts.getRawParameterValue (ids::comp), apvts.getRawParameterValue (ids::compAuto),
             apvts.getRawParameterValue (ids::deess), apvts.getRawParameterValue (ids::deessThresh), apvts.getRawParameterValue (ids::deessSmart),
-            apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass) };
+            apvts.getRawParameterValue (ids::bypass), apvts.getRawParameterValue (ids::matchBypass),
+            apvts.getRawParameterValue (ids::eqLow), apvts.getRawParameterValue (ids::eqMid), apvts.getRawParameterValue (ids::eqHigh),
+            apvts.getRawParameterValue (ids::eqLoHz), apvts.getRawParameterValue (ids::eqMidHz), apvts.getRawParameterValue (ids::eqHiHz),
+            apvts.getRawParameterValue (ids::sat), apvts.getRawParameterValue (ids::satMode) };
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -105,9 +120,33 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.deessAmount = raw.deess->load() / 100.0f;
     p.deessThreshDb = raw.deessThresh->load();
     p.deessSmart = raw.deessSmart->load() > 0.5f;
+    p.eqLowDb = raw.eqLow->load(); p.eqMidDb = raw.eqMid->load(); p.eqHighDb = raw.eqHigh->load();
+    p.eqLoHz = raw.eqLoHz->load(); p.eqMidHz = raw.eqMidHz->load(); p.eqHiHz = raw.eqHiHz->load();
+    p.satAmount = raw.sat->load() / 100.0f;
+    p.satMode = (int) raw.satMode->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
 
-    engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), buffer.getNumSamples(), p);
+    const int n = buffer.getNumSamples(), nch = jmax (1, getTotalNumOutputChannels());
+    const bool feed = analyzerWanted.load();
+    int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+    if (feed)
+    {
+        specFifo.prepareToWrite (n, s1, n1, s2, n2);
+        auto mono = [&] (std::vector<float>& dst)
+        {
+            for (int i = 0; i < n1 + n2; ++i)
+            {
+                float m = 0;
+                for (int c = 0; c < nch; ++c) m += buffer.getSample (c, i);
+                dst[(size_t) (i < n1 ? s1 + i : s2 + i - n1)] = m / (float) nch;
+            }
+        };
+        mono (specIn);
+        engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p);
+        mono (specOut);
+        specFifo.finishedWrite (n1 + n2);
+    }
+    else engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p);
 }
 
 void SmplLvlProcessor::getStateInformation (MemoryBlock& destData)
@@ -141,6 +180,7 @@ void SmplLvlProcessor::loadOrderFromState()
 {
     auto t = StringArray::fromTokens (apvts.state.getProperty ("order", "").toString(), ",", "");
     if (t.size() == 5) t.insert (jmax (0, t.indexOf ("4")), "5");   // sessions from before the de-esser: put it before COMP
+    if (t.size() == 6) { t.add ("6"); t.add ("7"); }                    // sessions from before EQ and SAT: add them at the end
     smpl::Order o = smpl::kDefaultOrder;
     if (t.size() == smpl::kNumModules) for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = t[k].getIntValue();
     if (smpl::Engine::validOrder (o)) orderPacked = pack (o);

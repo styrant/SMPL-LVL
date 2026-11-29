@@ -1,0 +1,46 @@
+// Renders the editor with real audio flowing through the processor and saves PNG snapshots.
+// usage: editor_snapshot in.f32 out_prefix [hoverModuleId]
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+#include <cstdio>
+#include <vector>
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    std::vector<float> x;
+    if (FILE* f = std::fopen (argv[1], "rb")) { float b[4096]; size_t r; while ((r = std::fread (b, 4, 4096, f)) > 0) x.insert (x.end(), b, b + r); std::fclose (f); }
+    SmplLvlProcessor proc;
+    proc.setPlayConfigDetails (2, 2, 48000, 512);
+    proc.prepareToPlay (48000, 512);
+    auto setP = [&] (const char* id, float v) { if (auto* p = proc.apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    setP (ids::level, 60); setP (ids::lowCut, SmplLvlProcessor::lowCutNormFromHz (80)); setP (ids::shape, 70); setP (ids::tone, 3);
+    setP (ids::deess, 40); setP (ids::comp, 10); setP (ids::eqMid, 3); setP (ids::sat, 25); setP (ids::gate, -50);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
+    juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi;
+    size_t pos = 0;
+    auto feed = [&] (int ms)
+    {
+        for (int t = 0; t < ms; t += 10)
+        {
+            for (int b = 0; b < 1; ++b)   // ~10 ms of audio per 10 ms of message loop
+            {
+                for (int i = 0; i < 480; ++i) { const float v = x.empty() ? 0.f : x[pos++ % x.size()]; buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                juce::AudioBuffer<float> blk (buf.getArrayOfWritePointers(), 2, 480);
+                proc.processBlock (blk, midi);
+            }
+            juce::Thread::sleep (10);
+            juce::Timer::callPendingTimersSynchronously();
+        }
+    };
+    feed (6000);
+    auto snap = [&] (const juce::String& name)
+    {
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (name));
+        out.deleteFile(); juce::FileOutputStream os (out); juce::PNGImageFormat().writeImageToStream (img, os);
+    };
+    snap (juce::String (argv[2]) + "_main.png");
+    std::printf ("latency %d samples\n", proc.getLatencySamples());
+    return 0;
+}

@@ -35,6 +35,9 @@ int main (int argc, char** argv)
     if (const char* v = std::getenv ("SHAPE_HI")) p.shapeHiHz = (float) std::atof (v);
     if (const char* v = std::getenv ("DEESS")) p.deessAmount = (float) std::atof (v);
     if (const char* v = std::getenv ("DEESS_THR")) { p.deessThreshDb = (float) std::atof (v); p.deessSmart = false; }
+    if (const char* v = std::getenv ("EQ")) { std::sscanf (v, "%f,%f,%f", &p.eqLowDb, &p.eqMidDb, &p.eqHighDb); }
+    if (const char* v = std::getenv ("SAT")) p.satAmount = (float) std::atof (v);
+    if (const char* v = std::getenv ("SATMODE")) p.satMode = std::atoi (v);
     const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz
 
     smpl::Engine e;
