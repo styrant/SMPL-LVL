@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMPL VOX Layouts</title>
+<style>
+:root{--hue:350;--acc:hsl(var(--hue) 100% 65%);--bg:#121316;--panel:#1b1d22;--edge:#2a2d34;--ink:#e8e9ec;--dim:#8a8f99;--ok:#4dd6a0;--warn:#ffc04d;--well:#0d0e11;--ctl:#262931;--seg:#1f2127;--knobA:#30333b;--knobB:#1a1c21;--mark:rgba(255,255,255,.6)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.3 system-ui,sans-serif;padding:24px 16px}
+.row{display:flex;gap:36px;align-items:flex-start;justify-content:center;flex-wrap:wrap}
+.variant{display:flex;flex-direction:column;gap:10px}
+.variant h2{margin:0;font-size:14px;letter-spacing:.06em}.variant h2 b{color:var(--acc)}
+.variant p{margin:0;max-width:600px;color:var(--dim);font-size:12px}
+.plug{position:relative;background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:14px;flex:none}
+.head{display:flex;align-items:center;gap:8px;height:30px;margin-bottom:12px}
+.head .t{flex:1;text-align:center;font-weight:700;font-size:19px;letter-spacing:.16em}.head .t b{color:var(--acc)}
+.icon{width:26px;height:26px;border-radius:50%;background:var(--ctl);border:1px solid var(--edge);display:grid;place-items:center;color:var(--dim);font:600 9px system-ui;flex:none}
+.well{background:var(--well);border:1px solid var(--edge);border-radius:7px}
+.meter{position:relative;overflow:hidden}
+.meter .fill{position:absolute;left:0;right:0;bottom:24px;background:linear-gradient(to top,var(--ok),var(--warn) 85%,var(--acc))}
+.meter span{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:9px;color:var(--dim);padding:3px 0;background:var(--well)}
+.meter .tl{position:absolute;left:0;right:0;height:2px;background:var(--mark)}
+.lbl{font-size:10px;color:var(--dim);letter-spacing:.15em;text-align:center;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:5px}
+.led{width:7px;height:7px;border-radius:50%;background:#333}.led.on{background:var(--warn);box-shadow:0 0 5px var(--warn)}
+.knob{border-radius:50%;background:radial-gradient(circle at 50% 35%,var(--knobA),var(--knobB));border:1px solid var(--edge);position:relative;margin:0 auto;flex:none}
+.knob svg{position:absolute;overflow:visible}
+.knob .v{position:absolute;inset:0;display:grid;place-items:center;font-weight:600}
+.seg{display:flex;border:1px solid var(--edge);border-radius:6px;overflow:hidden;height:19px}
+.seg div{flex:1;display:grid;place-items:center;background:var(--seg);color:var(--dim);font:600 9.5px system-ui;padding:0 3px}
+.seg div.on{background:var(--acc);color:#fff}.seg div.vo{background:#9887ef;color:#fff}
+.tog{height:19px;border-radius:6px;display:grid;place-items:center;font:600 9.5px system-ui;letter-spacing:.08em;background:var(--acc);color:#fff;padding:0 8px}
+.grip{font-size:12px;color:var(--dim);letter-spacing:2px;line-height:12px}
+.hsl{position:relative;height:18px}.hsl .tr{position:absolute;left:0;right:0;top:7px;height:5px;border-radius:3px;background:var(--edge)}
+.hsl .fi{position:absolute;left:0;top:7px;height:5px;border-radius:3px;background:var(--acc)}
+.hsl .cp{position:absolute;top:0;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.vsl{position:relative;width:24px}.vsl .tr{position:absolute;left:10px;width:5px;top:0;bottom:0;border-radius:3px;background:var(--edge)}
+.vsl .fi{position:absolute;left:10px;width:5px;bottom:0;border-radius:3px;background:var(--acc)}
+.vsl .cp{position:absolute;left:0;width:24px;height:12px;margin-bottom:-6px;border-radius:4px;background:linear-gradient(var(--knobA),var(--knobB));border:1px solid var(--edge)}
+.val{font-size:11.5px;font-weight:600}
+.arrow{color:var(--dim);opacity:.6}
+/* A: grid */
+.gridA{display:grid;grid-template-columns:repeat(4,118px);gap:12px 6px}
+.cellA{display:flex;flex-direction:column;align-items:center;gap:6px}
+.cellA canvas{width:114px;height:70px}
+/* B/C: strip */
+.strip{display:flex;flex-direction:column;gap:6px}
+.rowS{display:grid;grid-template-columns:16px 128px 1fr;align-items:center;gap:10px;background:#16181c;border:1px solid var(--edge);border-radius:9px;padding:6px 10px 6px 6px;height:80px;transition:height .2s}
+.rowS canvas{width:128px;height:60px}
+.rowS .name{font-size:10.5px;letter-spacing:.15em;color:var(--ink);display:flex;align-items:center;gap:6px}
+.rowS .ctl{display:flex;align-items:center;gap:10px;justify-content:flex-end}
+.rowS.c{height:30px;padding-top:0;padding-bottom:0}
+.rowS.c canvas,.rowS.c .ctl>*:not(.keep){display:none}
+.rowS.off .name{color:var(--dim)}
+.chev{color:var(--dim);font-size:10px;width:10px;display:inline-block;transition:transform .2s}
+.rowS.c .chev{transform:rotate(-90deg)}
+.pill{font:600 9px system-ui;letter-spacing:.08em;padding:2px 6px;border-radius:5px;background:var(--seg);color:var(--dim);border:1px solid var(--edge)}
+.pill.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+</style>
+</head>
+<body>
+<div class="row">
+
+<!-- ================= A ================= -->
+<div class="variant">
+  <h2><b>A</b> · Two rows of four · 600 × 510</h2>
+  <div class="plug" style="width:600px">
+    <div class="head"><div class="icon">◐</div><div class="t">SMPL <b>VOX</b></div><div class="icon">⚙</div><div class="icon">A/B</div><div class="icon">⏻</div></div>
+    <div style="display:flex;gap:10px">
+      <div class="well meter" style="width:26px;height:440px"><div class="fill" style="height:62%"></div><div class="tl" style="bottom:72%"></div><span>IN</span></div>
+      <div style="flex:1">
+        <div class="gridA" id="gA"></div>
+      </div>
+      <div class="well meter" style="width:26px;height:440px"><div class="fill" style="height:66%"></div><div class="tl" style="bottom:72%"></div><span>OUT</span></div>
+    </div>
+  </div>
+  <p>Same modules and mini views as draft 2, wrapped onto two rows (order reads left to right, then the second row; the ↵ marks the wrap). Each mini view is wider and shorter (114 × 70). The IN/OUT meters run the full height. Dragging works across rows.</p>
+</div>
+
+<!-- ================= B ================= -->
+<div class="variant">
+  <h2><b>B</b> · Vertical channel strip · 420 × 760</h2>
+  <div class="plug" style="width:420px">
+    <div class="head"><div class="icon">◐</div><div class="t">SMPL <b>VOX</b></div><div class="icon">⚙</div><div class="icon">A/B</div><div class="icon">⏻</div></div>
+    <div style="display:flex;gap:8px">
+      <div class="well meter" style="width:16px;height:688px"><div class="fill" style="height:62%"></div><div class="tl" style="bottom:72%"></div><span>I</span></div>
+      <div class="strip" id="sB" style="flex:1"></div>
+      <div class="well meter" style="width:16px;height:688px"><div class="fill" style="height:66%"></div><div class="tl" style="bottom:72%"></div><span>O</span></div>
+    </div>
+  </div>
+  <p>Console-style: one row per module, signal flows top to bottom. Mini view on the left, controls on the right (small knobs and sliders). Drag a row's grip up or down to reorder. Docks well beside a mixer.</p>
+</div>
+
+<!-- ================= C ================= -->
+<div class="variant">
+  <h2><b>C</b> · Compact collapsible strip · 420 × (grows with use)</h2>
+  <div class="plug" style="width:420px">
+    <div class="head"><div class="icon">◐</div><div class="t">SMPL <b>VOX</b></div><div class="icon">⚙</div><div class="icon">A/B</div><div class="icon">⏻</div></div>
+    <div style="display:flex;gap:8px">
+      <div class="strip" id="sC" style="flex:1"></div>
+      <div style="display:flex;gap:3px">
+        <div class="well meter" style="width:13px;align-self:stretch"><div class="fill" style="height:62%"></div><span style="font-size:8px">I</span></div>
+        <div class="well meter" style="width:13px;align-self:stretch"><div class="fill" style="height:66%"></div><span style="font-size:8px">O</span></div>
+      </div>
+    </div>
+  </div>
+  <p>Like B, but modules that are off fold down to a one-line header (name + on/off pill), and any row can be folded by clicking its name. IN/OUT are merged into one thin pair on the right. Here only LOW CUT, LEVEL, COMP and DE-ESS are on, so the plugin is about 550 px tall instead of 760. Click a name to try it.</p>
+</div>
+
+</div>
+
+<script>
+// ---------------- shared pieces ----------------
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function knobSVG(size,v,txt,{bip=false}={}){const c=size/2,r=c+3,sw=size<40?2.5:3.5;
+  const pol=a=>{const t=(a-90)*Math.PI/180;return[c+r*Math.cos(t),c+r*Math.sin(t)]};
+  const arc=(a0,a1)=>{if(a1<a0)[a0,a1]=[a1,a0];const[x0,y0]=pol(a0),[x1,y1]=pol(a1);return`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`};
+  const a0=bip?0:-135,a1=-135+270*v;
+  return `<div class="knob" style="width:${size}px;height:${size}px"><svg width="${size}" height="${size}"><path d="${arc(-135,135)}" fill="none" stroke="#2a2d34" stroke-width="${sw}" stroke-linecap="round"/>${Math.abs(a1-a0)>.5?`<path d="${arc(a0,a1)}" fill="none" stroke="var(--acc)" stroke-width="${sw}" stroke-linecap="round"/>`:''}</svg><div class="v" style="font-size:${size<40?0:size<60?11:12}px">${txt}</div></div>`}
+const hsl=(w,v)=>`<div class="hsl" style="width:${w}px"><div class="tr"></div><div class="fi" style="width:${v*100}%"></div><div class="cp" style="left:${v*100}%"></div></div>`;
+const vsl=(h,v)=>`<div class="vsl" style="height:${h}px"><div class="tr"></div><div class="fi" style="height:${v*100}%"></div><div class="cp" style="bottom:${v*100}%"></div></div>`;
+const toneSeg=w=>`<div class="seg" style="width:${w}px"><div>BR</div><div>PI</div><div>WH</div><div class="vo">VO</div></div>`;
+const satSeg=w=>`<div class="seg" style="width:${w}px"><div class="on">EVEN</div><div>ODD</div><div>CRUSH</div></div>`;
+
+// mini views (static draw with simulated data)
+function view(type,cv){const g=cv.getContext('2d'),W=cv.width,H=cv.height,acc=css('--acc'),dim=css('--dim'),ink=css('--ink');
+  g.fillStyle=css('--well');g.fillRect(0,0,W,H);g.font=`${Math.round(H*.16)}px system-ui`;
+  const lab=t=>{g.fillStyle=dim;g.fillText(t,8,H*.2)};
+  const curve=(fn,col,w=2.5)=>{g.beginPath();for(let x=0;x<=W;x+=2){const y=fn(x/W);x?g.lineTo(x,y):g.moveTo(x,y)}g.strokeStyle=col;g.lineWidth=w;g.stroke()};
+  const spec=(fn,fill)=>{g.beginPath();for(let x=0;x<=W;x+=2){const y=fn(x/W);x?g.lineTo(x,y):g.moveTo(x,y)}if(fill){g.lineTo(W,H);g.lineTo(0,H);g.fillStyle='#ffffff22';g.fill()}else{g.strokeStyle=acc;g.lineWidth=2.5;g.stroke()}};
+  const noise=(u,k)=>Math.sin(u*37+k)*.04+Math.sin(u*91+k*2)*.02;
+  if(type==='lowcut'){spec(u=>H*(.35+.25*Math.abs(u-.6)+noise(u,1))-(u<.25?-H*.25*(.25-u)*3:0),1);spec(u=>H*(.35+.25*Math.abs(u-.6)+noise(u,1))+H*Math.max(0,(.32-u))*2.2);g.setLineDash([5,5]);curve(u=>H*.15+H*Math.max(0,(.32-u))*2.2,ink,1.5);g.setLineDash([]);lab('20-400 Hz')}
+  if(type==='gate'){for(let x=0;x<W;x+=2){const v=.5+.25*Math.sin(x/14)+.1*Math.sin(x/3.7);if(v<.38){g.fillStyle='#ffc04d22';g.fillRect(x,0,2,H)}}curve(u=>H*(1-(.5+.25*Math.sin(u*W/14)+.1*Math.sin(u*W/3.7))),dim,2);g.setLineDash([5,5]);curve(()=>H*.62,css('--warn'),1.5);g.setLineDash([]);lab('level')}
+  if(type==='level'){const mid=H/2;g.fillStyle=css('--edge');g.fillRect(W*.15,H*.12,W*.7,H*.62);g.fillStyle=acc;g.fillRect(W*.5,H*.25,W*.22,H*.35);g.fillStyle=ink;g.fillRect(W*.5,H*.12,1.5,H*.62);g.font=`600 ${Math.round(H*.17)}px system-ui`;g.textAlign='center';g.fillText('+4.2 dB',W/2,H*.95);g.textAlign='left';g.fillStyle=dim;g.font=`${Math.round(H*.13)}px system-ui`;g.fillText('-14',W*.15,H*.9);g.fillText('+14',W*.72,H*.9)}
+  if(type==='shape'){g.strokeStyle='#ffffff30';g.beginPath();g.moveTo(0,H/2);g.lineTo(W,H/2);g.stroke();curve(u=>H/2-H*.28*(Math.sin(u*5-1.2)*.6+(u>.55?.5:0)-(u<.15?.6:0)),'#9887ef');lab('applied EQ')}
+  if(type==='deess'){spec(u=>H*(.3+.4*u+noise(u,3))-H*.15*Math.exp(-Math.pow((u-.35)*6,2)),1);spec(u=>H*(.3+.4*u+noise(u,3))+H*.05*Math.exp(-Math.pow((u-.35)*6,2)));g.fillStyle=css('--edge');g.fillRect(W-14,H*.12,8,H*.76);g.fillStyle=acc;g.fillRect(W-14,H*.12,8,H*.3);lab('2.5-20k')}
+  if(type==='comp'){g.fillStyle=css('--edge');g.fillRect(W*.5-W*.12,H*.12,W*.24,H*.62);g.fillStyle=acc;g.fillRect(W*.5-W*.12,H*.12,W*.24,H*.28);g.fillStyle=ink;g.font=`600 ${Math.round(H*.17)}px system-ui`;g.textAlign='center';g.fillText('-6.3 dB',W/2,H*.95);g.textAlign='left';lab('GR')}
+  if(type==='eq'){g.strokeStyle='#ffffff30';g.beginPath();g.moveTo(0,H/2);g.lineTo(W,H/2);g.stroke();curve(u=>H/2-H*.25*(-.6/(1+Math.pow(u/.15,4))+.7*Math.exp(-Math.pow((u-.55)*5,2))+.5/(1+Math.pow(.85/u,6))),acc);lab('EQ')}
+  if(type==='sat'){g.strokeStyle='#ffffff25';g.beginPath();g.moveTo(0,H);g.lineTo(W,0);g.stroke();curve(u=>{const x=u*2-1,d=2.6;return H/2-(Math.tanh(d*(x+.1))-Math.tanh(d*.1))/Math.tanh(d)*(H/2-6)},acc);lab('EVEN')}
+}
+const MODS=[
+ {id:'lowcut',name:'LOW CUT',on:true},{id:'gate',name:'GATE',on:false},{id:'level',name:'LEVEL',on:true},{id:'shape',name:'SHAPE',on:false},
+ {id:'deess',name:'DE-ESS',on:true},{id:'comp',name:'COMP',on:true},{id:'eq',name:'EQ',on:false},{id:'sat',name:'SAT',on:false}];
+
+// ---------------- A: grid 2 x 4 ----------------
+function ctlA(id){
+  if(id==='lowcut')return `<div class="val">80 Hz</div>${hsl(96,.4)}<div class="lbl">LOW CUT</div>`;
+  if(id==='gate')return `<div class="val">-45 dB</div>${vsl(70,.58)}<div class="lbl"><span class="led"></span>GATE</div>`;
+  if(id==='level')return `${knobSVG(62,.5,'50%')}<div class="lbl">LEVEL</div>`;
+  if(id==='shape')return `${knobSVG(62,.6,'60%')}<div class="lbl">SHAPE</div>${toneSeg(100)}`;
+  if(id==='deess')return `${knobSVG(62,.4,'40%')}<div class="lbl"><span class="led on"></span>DE-ESS</div><div class="tog">SMART</div>`;
+  if(id==='comp')return `${knobSVG(62,.35,'14')}<div class="lbl"><span class="led on"></span>COMP</div><div class="tog">AUTO</div>`;
+  if(id==='eq')return `<div style="display:flex;gap:4px;margin-top:6px">${knobSVG(30,.5,'',{bip:true})}${knobSVG(30,.65,'',{bip:true})}${knobSVG(30,.6,'',{bip:true})}</div><div style="font-size:8.5px;color:var(--dim);display:flex;gap:14px">LOW MID HIGH</div><div class="lbl" style="margin-top:10px">EQ</div>`;
+  if(id==='sat')return `${knobSVG(62,.4,'40%')}<div class="lbl">SAT</div>${satSeg(108)}`;
+}
+const gA=document.getElementById('gA');
+MODS.forEach((m,i)=>{gA.insertAdjacentHTML('beforeend',`<div class="cellA"><canvas width="228" height="140" data-v="${m.id}"></canvas><div class="grip">⠿ ${i<7?(i===3?'<span class="arrow">↵</span>':'<span class="arrow">›</span>'):''}</div>${ctlA(m.id)}</div>`)});
+
+// ---------------- B / C: strips ----------------
+function ctlS(id){
+  if(id==='lowcut')return `<span class="val">80 Hz</span>${hsl(120,.4)}`;
+  if(id==='gate')return `<span class="val" style="white-space:nowrap">-45 dB</span>${hsl(110,.58)}`;
+  if(id==='level')return `${knobSVG(42,.5,'50%')}`;
+  if(id==='shape')return `${toneSeg(108)}${knobSVG(42,.6,'60%')}`;
+  if(id==='deess')return `<div class="tog">SMART</div>${knobSVG(42,.4,'40%')}`;
+  if(id==='comp')return `<div class="tog">AUTO</div>${knobSVG(42,.35,'14')}`;
+  if(id==='eq')return `${knobSVG(34,.5,'',{bip:true})}${knobSVG(34,.65,'',{bip:true})}${knobSVG(34,.6,'',{bip:true})}`;
+  if(id==='sat')return `${satSeg(112)}${knobSVG(42,.4,'40%')}`;
+}
+function strip(el,collapsible){
+  MODS.forEach(m=>{const c=collapsible&&!m.on;
+    el.insertAdjacentHTML('beforeend',`<div class="rowS ${c?'c':''} ${m.on?'':'off'}" data-id="${m.id}"><div class="grip">⠿</div>
+      <canvas width="256" height="120" data-v="${m.id}"></canvas>
+      <div style="display:flex;flex-direction:column;gap:3px;justify-content:center">
+        <div class="name">${collapsible?'<span class="chev">▾</span>':''}${['gate','deess','comp'].includes(m.id)?`<span class="led ${m.on&&m.id!=='gate'?'on':''}"></span>`:''}${m.name}${collapsible?`<span style="flex:1"></span><span class="pill ${m.on?'on':''} keep">${m.on?'ON':'OFF'}</span>`:''}</div>
+        <div class="ctl">${ctlS(m.id)}</div></div></div>`)});
+  if(collapsible) el.querySelectorAll('.rowS .name').forEach(n=>n.onclick=()=>n.closest('.rowS').classList.toggle('c'));
+}
+strip(document.getElementById('sB'),false);
+strip(document.getElementById('sC'),true);
+// in strips, put the name above controls and show C's pill in the header line
+document.querySelectorAll('#sC .rowS').forEach(r=>{r.style.gridTemplateColumns='16px 128px 1fr'});
+document.querySelectorAll('canvas[data-v]').forEach(cv=>view(cv.dataset.v,cv));
+</script>
+</body>
+</html>
