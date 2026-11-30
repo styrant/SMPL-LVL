@@ -12,7 +12,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -86,7 +86,7 @@ jobs:
 
       - name: Upload VST3
         if: env.CAPTURE_ONLY != '1'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SMPL-VOX-Windows-VST3
           path: build/SMPL_VOX_artefacts/Release/VST3
@@ -106,7 +106,7 @@ jobs:
           Get-ChildItem installer\output
 
       - name: Upload capture tool (private build artifact, not part of the release)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: smpl-capture-Windows
           path: |
@@ -117,7 +117,7 @@ jobs:
 
       - name: Upload installer
         if: env.CAPTURE_ONLY != '1'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SMPL-VOX-Windows-Installer
           path: installer/output/*.exe
@@ -142,7 +142,7 @@ jobs:
 
       - name: Upload pluginval log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: pluginval-log
           path: pluginval-logs
