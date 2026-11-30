@@ -157,6 +157,9 @@ public:
         deess.prepare (sr);
         eq3.prepare (sr);
         sat.prepare (sr);
+        compLA = (int) std::lround (kCompLookaheadS * sr);
+        for (auto& d : cDly) d.assign ((size_t) compLA + 1, 0.0);
+        cDPos = 0;
         for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
         for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); }
         dPos = 0;
@@ -168,7 +171,7 @@ public:
     {
         for (auto& b : det) b.reset();
         ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
-        cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; learnT = 0; fade = 1; orderInit = false;
+        cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
         for (auto& c : kWet) for (auto& b : c) b.reset();
@@ -257,7 +260,7 @@ public:
                         case kEq:     eq3.process (x, numCh, p.eqLowDb, p.eqMidDb, p.eqHighDb, p.eqLoHz, p.eqMidHz, p.eqHiHz); break;
                         case kSat:    sat.process (x, numCh, p.satAmount, p.satMode); break;
                         case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessSmart); break;
-                        case kComp:   if (compOn) { const double cg = compressor (x, numCh, p); for (int c = 0; c < numCh; ++c) x[c] *= cg; } break;
+                        case kComp:   compModule (x, numCh, p, compOn); break;
                         default: break;
                     }
                     latUpTo += moduleLatency (id);
@@ -334,8 +337,8 @@ public:
     }
 
     double calibration() const { return cal; }
-    int latency() const { return deess.latency() + sat.latency(); }
-    int moduleLatency (int id) const { return id == kDeEss ? deess.latency() : id == kSat ? sat.latency() : 0; }
+    int latency() const { return deess.latency() + sat.latency() + compLA; }
+    int moduleLatency (int id) const { return id == kDeEss ? deess.latency() : id == kSat ? sat.latency() : id == kComp ? compLA : 0; }
 
 private:
     static constexpr int kSub = 32;
@@ -471,12 +474,29 @@ private:
     // dynamics fitted to its 1 ms gain envelope on steps, holds, bursts, noise and a vocal: 0.53 dB RMS overall).
     //   static:   out = G*a / (1 + (G-1)*a)  on the detected peak amplitude a, G = 10^(D/20): a smooth limit with a
     //             fixed point at 0 dBFS, so full-scale peaks stay at full scale at every setting
+    //   lookahead: 1.33 ms; the detector sees the audio this much early and the gain eases down (0.42 ms) before a peak
     //   detector: linked sample peak held for 4.4 ms (steady on tones above ~230 Hz), then a slow stage in dB that
     //             charges while the level stays up (0.22 s) and releases at 0.61 s x (D/18)^-0.44
     //             (slower at lighter settings, like the reference); release-only 7 ms smoothing in dB
     //             gives the soft start. Short peaks release fast, long holds release slowly (program-dependent).
-    static constexpr double kCompHoldS = 0.0044, kCompFastRelS = 0.0001, kCompChargeS = 0.2152, kCompSlowRelS = 0.6131, kCompSlowRelExp = -0.437,
-                            kCompSmoothS = 0.0071, kCompTrimDb = -0.112;
+    static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.00042,
+                            kCompHoldS = 0.0043, kCompFastRelS = 0.0001, kCompChargeS = 0.2049, kCompSlowRelS = 0.6256, kCompSlowRelExp = -0.438,
+                            kCompSmoothS = 0.0053, kCompTrimDb = -0.096;
+    int compLA = 0, cDPos = 0;
+    std::array<std::vector<double>, kMaxCh> cDly;
+    // the audio is delayed by the lookahead (always, so latency never changes); the gain comes from the undelayed signal
+    inline void compModule (double* x, int numCh, const Params& p, bool on)
+    {
+        const double g = on ? compressor (x, numCh, p) : 1.0;
+        const int L = compLA + 1;
+        for (int c = 0; c < numCh; ++c)
+        {
+            auto& d = cDly[(size_t) c];
+            d[(size_t) cDPos] = x[c];
+            x[c] = d[(size_t) ((cDPos + 1) % L)] * g;
+        }
+        cDPos = (cDPos + 1) % L;
+    }
     // Auto gain reference: net gain at this peak level is removed (loudness-matched on a levelled vocal).
     static constexpr double kAutoRefPeakDb = -12.0;
     static double compGainDb (double peakDb, double D)
@@ -499,7 +519,7 @@ private:
         const double fd = 20 * std::log10 (cEf + 1e-9);
         cEs += (fd - cEs) * (fd > cEs ? 1.0 / (kCompChargeS * sr) : 1.0 / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr));
         const double m = std::max (fd, cEs);
-        cE2 = m > cE2 ? m : cE2 + (m - cE2) / (kCompSmoothS * sr);
+        cE2 = m > cE2 ? cE2 + (m - cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr))) : cE2 + (m - cE2) / (kCompSmoothS * sr);
         const double gain = compGainDb (cE2, D);
         cGr = D - gain;
         double net = gain + kCompTrimDb * std::min (1.0, D / 2);   // the reference's small output trim, faded in from 0
