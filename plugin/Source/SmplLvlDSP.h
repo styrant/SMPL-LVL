@@ -157,9 +157,7 @@ public:
         deess.prepare (sr);
         eq3.prepare (sr);
         sat.prepare (sr);
-        compLA = (int) std::lround (kCompLookaheadS * sr);
-        for (auto& d : cDly) d.assign ((size_t) compLA + 1, 0.0);
-        cDPos = 0;
+        prepareComp();
         for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
         for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); }
         dPos = 0;
@@ -171,7 +169,7 @@ public:
     {
         for (auto& b : det) b.reset();
         ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
-        cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); learnT = 0; fade = 1; orderInit = false;
+        cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
         for (auto& c : kWet) for (auto& b : c) b.reset();
@@ -222,7 +220,7 @@ public:
 
         const bool shOn = p.shape > 0;
         const bool compOn = p.compDb > 0.05f;
-        if (! compOn) { cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
+        if (! compOn) { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
         const double mbStep = 1.0 / (0.02 * sr), matchA = 1 - std::exp (-1.0 / (0.3 * sr));   // 20 ms A/B crossfade
@@ -470,24 +468,66 @@ private:
     }
 
     // ---------------- one-knob compressor ----------------
-    // One-knob compressor, calibrated against a 20-setting capture of the reference (static curve fitted to 0.003 dB;
-    // dynamics fitted to its 1 ms gain envelope on steps, holds, bursts, noise and a vocal: 0.53 dB RMS overall).
-    //   static:   out = G*a / (1 + (G-1)*a)  on the detected peak amplitude a, G = 10^(D/20): a smooth limit with a
-    //             fixed point at 0 dBFS, so full-scale peaks stay at full scale at every setting
-    //   lookahead: 1.33 ms; the detector sees the audio this much early and the gain eases down (0.42 ms) before a peak
-    //   detector: linked sample peak held for 4.4 ms (steady on tones above ~230 Hz), then a slow stage in dB that
-    //             charges while the level stays up (0.22 s) and releases at 0.61 s x (D/18)^-0.44
-    //             (slower at lighter settings, like the reference); release-only 7 ms smoothing in dB
-    //             gives the soft start. Short peaks release fast, long holds release slowly (program-dependent).
-    static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.00042,
-                            kCompHoldS = 0.0043, kCompFastRelS = 0.0001, kCompChargeS = 0.2049, kCompSlowRelS = 0.6256, kCompSlowRelExp = -0.438,
-                            kCompSmoothS = 0.0053, kCompTrimDb = -0.096;
-    int compLA = 0, cDPos = 0;
+    // Calibrated against 20-setting captures of the reference (static curve fitted to 0.003 dB; dynamics fitted to its
+    // 1 ms gain envelope on steps, holds, drops, bursts, noise of different crest factors and a vocal: 0.50 dB RMS).
+    //   static:    out = G*a / (1 + (G-1)*a) on the detected level a, G = 10^(D/20): a smooth limit with a fixed point at
+    //              0 dBFS, so full-scale peaks stay at full scale at every setting
+    //   detector:  linked TRUE peak (4x interpolated), seen 1.33 ms early (lookahead); held 3.4 ms (steady on tones)
+    //   slow path: charges in dB (0.21 s) while the level stays up, releases at 0.71 s x (D/18)^-0.48, faster for
+    //              bigger drops; a second 39 ms release stage gives the reference's soft start
+    //   output:    max(fast, slow), 0.46 ms attack (eases down before the peak), 5.5 ms release smoothing
+    static constexpr int kTpHalf = 10;   // true-peak interpolator: +-10 input samples (Kaiser-windowed sinc)
+    static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.0004586,
+                            kCompHoldS = 0.003369, kCompFastRelS = 0.0001, kCompChargeS = 0.2068, kCompSlowRelS = 0.7098, kCompSlowRelExp = -0.4758,
+                            kCompGapK = 0.3457, kCompGapExp = 0.6068, kCompSlow2S = 0.03853, kCompSmoothS = 0.005502, kCompTrimDb = -0.2198;
+    int compLA = 0, cDPos = 0, cTpPos = 0;
     std::array<std::vector<double>, kMaxCh> cDly;
-    // the audio is delayed by the lookahead (always, so latency never changes); the gain comes from the undelayed signal
+    std::array<std::array<double, 2 * kTpHalf>, kMaxCh> cTp {};
+    std::array<std::array<double, 2 * kTpHalf>, 3> cTpCoef {};
+
+    void prepareComp()
+    {
+        // the audio waits for the lookahead plus the interpolator's half length
+        compLA = (int) std::lround (kCompLookaheadS * sr) + kTpHalf;
+        for (auto& d : cDly) d.assign ((size_t) compLA + 1, 0.0);
+        cDPos = 0; cTpPos = 0;
+        for (auto& c : cTp) c.fill (0);
+        auto i0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 30; ++k) { t *= (x / 2) / k; s += t * t; } return s; };
+        const double beta = 8.0;
+        for (int ph = 1; ph <= 3; ++ph)
+            for (int j = 0; j < 2 * kTpHalf; ++j)
+            {
+                const double t = (j - (kTpHalf - 1)) - ph / 4.0;   // distance from the interpolated point
+                const double sinc = std::abs (t) < 1e-12 ? 1.0 : std::sin (3.14159265358979323846 * t) / (3.14159265358979323846 * t);
+                const double u = t / kTpHalf, w = std::abs (u) < 1 ? i0 (beta * std::sqrt (1 - u * u)) / i0 (beta) : 0.0;
+                cTpCoef[(size_t) ph - 1][(size_t) j] = sinc * w;
+            }
+    }
+    // true peak of the sample kTpHalf - 1 steps back (max of it and three interpolated points towards the next one)
+    inline double truePeak (const double* x, int numCh)
+    {
+        double tp = 0;
+        for (int c = 0; c < numCh; ++c)
+        {
+            auto& r = cTp[(size_t) c];
+            r[(size_t) cTpPos] = x[c];
+            const double centre = r[(size_t) ((cTpPos + 1 + kTpHalf - 1) % (2 * kTpHalf))];
+            tp = std::max (tp, std::abs (centre));
+            for (int ph = 0; ph < 3; ++ph)
+            {
+                double y = 0;
+                for (int j = 0; j < 2 * kTpHalf; ++j) y += cTpCoef[(size_t) ph][(size_t) j] * r[(size_t) ((cTpPos + 1 + j) % (2 * kTpHalf))];
+                tp = std::max (tp, std::abs (y));
+            }
+        }
+        cTpPos = (cTpPos + 1) % (2 * kTpHalf);
+        return tp;
+    }
+    // the audio is delayed by the lookahead (always, so latency never changes); the gain comes from the early signal
     inline void compModule (double* x, int numCh, const Params& p, bool on)
     {
-        const double g = on ? compressor (x, numCh, p) : 1.0;
+        const double tp = truePeak (x, numCh);
+        const double g = on ? compressor (tp, p) : 1.0;
         const int L = compLA + 1;
         for (int c = 0; c < numCh; ++c)
         {
@@ -505,20 +545,24 @@ private:
         return 20 * std::log10 (G / (1 + (G - 1) * a));
     }
     static double autoMakeup (double D) { return compGainDb (kAutoRefPeakDb, D); }
-    double cEf = 0, cEs = -120, cE2 = -120, cGr = 0, cNet = 0;
+    double cEf = 0, cEs = -120, cEs2 = -120, cE2 = -120, cGr = 0, cNet = 0;
     int cHold = 0;
 
-    inline double compressor (const double* y, int numCh, const Params& p)
+    inline double compressor (double pk, const Params& p)
     {
         const double D = p.compDb;
-        double pk = 0;
-        for (int c = 0; c < numCh; ++c) pk = std::max (pk, std::abs (y[c]));   // linked: louder channel wins
         if (pk >= cEf) { cEf = pk; cHold = (int) (kCompHoldS * sr); }
         else if (cHold > 0) --cHold;
         else cEf *= std::exp (-1.0 / (kCompFastRelS * sr));
         const double fd = 20 * std::log10 (cEf + 1e-9);
-        cEs += (fd - cEs) * (fd > cEs ? 1.0 / (kCompChargeS * sr) : 1.0 / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr));
-        const double m = std::max (fd, cEs);
+        if (fd > cEs) cEs += (fd - cEs) / (kCompChargeS * sr);
+        else
+        {
+            const double gap = (cEs - fd) / 20;   // bigger drops release faster
+            cEs += (fd - cEs) / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr) * (1 + kCompGapK * std::pow (gap, kCompGapExp));
+        }
+        cEs2 = cEs > cEs2 ? cEs : cEs2 + (cEs - cEs2) * std::min (1.0, 1.0 / (kCompSlow2S * sr));
+        const double m = std::max (fd, cEs2);
         cE2 = m > cE2 ? cE2 + (m - cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr))) : cE2 + (m - cE2) / (kCompSmoothS * sr);
         const double gain = compGainDb (cE2, D);
         cGr = D - gain;
