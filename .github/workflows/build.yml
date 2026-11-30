@@ -5,6 +5,10 @@ on:
     paths: ["plugin/**", "installer/**", ".github/workflows/build.yml"]
   workflow_dispatch:
 
+concurrency:   # one run per branch at a time, so two runs never publish the release together
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write   # publish the rolling "latest" pre-release
 
@@ -86,7 +90,7 @@ jobs:
 
       - name: Upload VST3
         if: env.CAPTURE_ONLY != '1'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: SMPL-VOX-Windows-VST3
           path: build/SMPL_VOX_artefacts/Release/VST3
@@ -106,7 +110,7 @@ jobs:
           Get-ChildItem installer\output
 
       - name: Upload capture tool (private build artifact, not part of the release)
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: smpl-capture-Windows
           path: |
@@ -117,7 +121,7 @@ jobs:
 
       - name: Upload installer
         if: env.CAPTURE_ONLY != '1'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: SMPL-VOX-Windows-Installer
           path: installer/output/*.exe
@@ -142,7 +146,7 @@ jobs:
 
       - name: Upload pluginval log
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: pluginval-log
           path: pluginval-logs
