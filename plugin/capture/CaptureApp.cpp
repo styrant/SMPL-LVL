@@ -617,6 +617,12 @@ public:
         adaptive.setButtonText ("Adaptive: probe for thresholds first and add fine steps around them (gates, knees)");
         longTails.setButtonText ("Long release tests, 12 s (opto compressors, slow levellers)");
         withSat.setButtonText ("Compression: include saturation / tone tests (one run for dynamics and colour)");
+        styleLabel (lAudio, 13, col::dim); lAudio.setText ("Audio storage", dontSendNotification);
+        audioMode.addItemList ({ "Compact (recommended): all vocals + audio around every change, rest as measurements and waveshape snapshots",
+                                 "Full lossless audio of every take (largest; for training on audio)",
+                                 "None: measurements only (smallest)" }, 1);
+        audioMode.setSelectedId (1, dontSendNotification);
+        audioMode.onChange = [this] { if (onChange) onChange(); };
         withSat.setToggleState (true, dontSendNotification);
         withSat.onClick = [this] { if (onChange) onChange(); };
         longTails.onClick = [this] { if (onChange) onChange(); };
@@ -627,7 +633,7 @@ public:
         browseStems.onClick = [this] { pickFolder (stems); };
         browseOut.onClick = [this] { pickFolder (out); outEdited = true; };
         for (Component* c : std::initializer_list<Component*> { &title, &lStrategy, &strategy, &lRandom, &randomN, &estimate, &sweeps, &lStems, &stems, &browseStems,
-                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &adaptive, &longTails, &withSat, &saveJob, &loadJob, &lContext, &context })
+                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &adaptive, &longTails, &withSat, &lAudio, &audioMode, &saveJob, &loadJob, &lContext, &context })
             addAndMakeVisible (c);
     }
     void resized() override
@@ -646,6 +652,7 @@ public:
         adaptive.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         longTails.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         withSat.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        { r.removeFromTop (4); auto x = r.removeFromTop (28); lAudio.setBounds (x.removeFromLeft (120)); audioMode.setBounds (x); }
         r.removeFromTop (8);
         { auto x = r.removeFromTop (jmax (60, r.getHeight() - 52)); lContext.setBounds (x.removeFromLeft (120).withHeight (30)); context.setBounds (x); }
         auto b = r.removeFromBottom (32);
@@ -667,6 +674,8 @@ public:
     Label lContext;
     TextEditor context;
     ToggleButton adaptive, longTails, withSat;
+    Label lAudio;
+    ComboBox audioMode;
     ToggleButton sweeps, npy, realtime;
     bool outEdited = false;
     std::function<void()> onChange;
@@ -1382,7 +1391,7 @@ private:
         j.npy = render.npy.getToggleState();
         j.realtime = render.realtime.getToggleState();
         j.context = render.context.getText().trim();
-        j.adaptive = render.adaptive.getToggleState(); j.longTails = render.longTails.getToggleState(); j.withSat = render.withSat.getToggleState();
+        j.adaptive = render.adaptive.getToggleState(); j.longTails = render.longTails.getToggleState(); j.withSat = render.withSat.getToggleState(); j.audioMode = render.audioMode.getSelectedId() - 1;
         j.stems = render.stems.getText().trim();
         if (j.stems.isNotEmpty() && ! File (j.stems).isDirectory()) { err = "The stems folder doesn't exist."; return j; }
         j.rates.clear();
@@ -1415,7 +1424,8 @@ private:
         int sweepsN = 0; for (auto& r : j.roles) if (r.sweep) ++sweepsN;
         render.estimate.setText (String ((int) n) + " takes of " + String (takeSeconds (st.type), 1) + " s" + (j.rates.size() > 1 ? " at " + String ((int) j.rates.size()) + " sample rates" : String())
                                  + (j.sweeps && sweepsN > 0 ? " + " + String (sweepsN) + " sweeps of 30 s" : String()) + "\n"
-                                 + String (sec / 60, 1) + " min of audio, about " + String (roundToInt (sec * 48000 * 3 * jmax (1, st.host.numOut) * 0.6 / 1e6)) + " MB of FLAC",
+                                 + String (sec / 60, 1) + " min of audio, about " + String (roundToInt (sec * 48000 * 3 * jmax (1, st.host.numOut) * 0.6 / 1e6 * (render.audioMode.getSelectedId() == 2 ? 1.0 : render.audioMode.getSelectedId() == 3 ? 0.01 : (render.stems.isEmpty() ? 0.12 : 0.35))))
+                                 + " MB" + (render.audioMode.getSelectedId() == 1 ? String (" (compact)") : render.audioMode.getSelectedId() == 3 ? String (" (no audio)") : String()),
                                  dontSendNotification);
     }
     String describe()
@@ -1501,7 +1511,7 @@ private:
         render.npy.setToggleState (pending.npy, dontSendNotification);
         render.realtime.setToggleState (pending.realtime, dontSendNotification);
         render.context.setText (pending.context);
-        render.adaptive.setToggleState (pending.adaptive, dontSendNotification); render.longTails.setToggleState (pending.longTails, dontSendNotification); render.withSat.setToggleState (pending.withSat, dontSendNotification);
+        render.adaptive.setToggleState (pending.adaptive, dontSendNotification); render.longTails.setToggleState (pending.longTails, dontSendNotification); render.withSat.setToggleState (pending.withSat, dontSendNotification); render.audioMode.setSelectedId (pending.audioMode + 1, dontSendNotification);
         render.stems.setText (pending.stems);
         StringArray rs; for (auto x : pending.rates) rs.add (String ((int) x));
         render.rates.setText (rs.joinIntoString (", "));
@@ -1579,6 +1589,7 @@ public:
             }
             setApplicationReturnValue (rc); quit(); return;
         }
+        if (const int ei = args.indexOf ("--expand"); ei >= 0 && ei + 1 < args.size()) { setApplicationReturnValue (cap::expandCapture (File (cap::unquote (args[ei + 1])))); quit(); return; }
         if (const int pi = args.indexOf ("--pack"); pi >= 0 && pi + 1 < args.size())   // --pack <capture folder> [--full]
         {
             String err; const auto z = cap::writeAnalysisPack (File (cap::unquote (args[pi + 1])), args.contains ("--full"), err);

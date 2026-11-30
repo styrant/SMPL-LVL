@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.8.0";
+static constexpr const char* kToolVersion = "0.9.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -142,7 +142,8 @@ struct Job
     std::vector<double> rates { 48000.0 };
     String stems, out;
     bool sweeps = true, realtime = false, npy = false;
-    bool adaptive = false, longTails = false, withSat = true;   // withSat: compression captures also measure distortion / tone   // probe thresholds first / 12 s release tails (opto, slow levellers)
+    bool adaptive = false, longTails = false, withSat = true;
+    int audioMode = 0;   // 0 compact (residual audio around changes + all vocals), 1 full lossless, 2 none   // withSat: compression captures also measure distortion / tone   // probe thresholds first / 12 s release tails (opto, slow levellers)
     String context;   // free text from the user: what the plug-in is, how it's set, what to look for
     double settleSec = 2.0;
 
@@ -174,7 +175,7 @@ struct Job
         o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
         o->setProperty ("settleSec", settleSec);
         if (context.isNotEmpty()) o->setProperty ("context", context);
-        o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails); o->setProperty ("withSat", withSat);
+        o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails); o->setProperty ("withSat", withSat); o->setProperty ("audio", audioMode == 1 ? "full" : audioMode == 2 ? "none" : "compact");
         return var (o);
     }
 
@@ -206,6 +207,7 @@ struct Job
         if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
         j.context = v["context"].toString();
         j.adaptive = (bool) v["adaptive"]; j.longTails = (bool) v["longTails"]; if (v.hasProperty ("withSat")) j.withSat = (bool) v["withSat"];
+        { const auto am = v["audio"].toString(); j.audioMode = am == "full" ? 1 : am == "none" ? 2 : 0; }
         return j;
     }
 };
@@ -1180,6 +1182,19 @@ static Array<var> bandRatio (const Spectrum& in, const Spectrum& out, double lo,
     return r;
 }
 
+static Array<var> cycleSnapshot (const float* v, int64 n, int64 startIndex, double f, double sr, int bins = 64)
+{
+    std::vector<double> acc ((size_t) bins, 0.0); std::vector<int> cnt ((size_t) bins, 0);
+    for (int64 i = 0; i < n; ++i)
+    {
+        double ph = std::fmod ((double) (startIndex + i) * f / sr, 1.0);
+        const int b = std::min (bins - 1, (int) (ph * bins));
+        acc[(size_t) b] += v[i]; ++cnt[(size_t) b];
+    }
+    Array<var> a; for (int b = 0; b < bins; ++b) a.add (cnt[(size_t) b] ? num (acc[(size_t) b] / cnt[(size_t) b], 6) : var());
+    return a;
+}
+
 static Array<var> bandLevels (const Spectrum& s, double sr)
 {
     std::vector<double> lv;
@@ -1333,6 +1348,12 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
     {
         o->setProperty ("out_level_db", num (sg.level + db (ro / std::max (ri, 1e-12)), 2));   // output level of an input at 'level' dBFS peak
         harmonics (*o, yo, n, sg.freq, sr);
+        // waveshape snapshot: hundreds of cycles averaged into one (64 points, same phase reference for in and out)
+        if (sg.freq > 0 && sg.freq < sr / 4)
+        {
+            o->setProperty ("cycle_in", cycleSnapshot (xi, n, sg.aStart, sg.freq, sr));
+            o->setProperty ("cycle_out", cycleSnapshot (yo, n, sg.aStart, sg.freq, sr));
+        }
     }
     else if (k == "step_response")
     {
@@ -1431,6 +1452,113 @@ static void writeNpy (const File& f, const float* x, int64 n, int cols = 1)
 }
 
 static String json1 (const var& v) { return JSON::toString (v, true, 6); }
+
+// ======================================================================= compact audio
+// Output = input x gain envelope + residual. The residual (distortion, envelope detail) is stored, only where it carries
+// information: all real material, and a short window around every change in the test signals. Everything else is
+// silence, which FLAC stores almost for free. Rebuilt to about -120 dB from input.flac + env/*_gain.npy.
+static std::vector<double> gainCurve (const std::vector<float>& genv, int64 n, double sr)
+{
+    const double hop = std::max (1.0, std::round (sr * 0.001));
+    std::vector<double> gl (genv.size(), 1.0);
+    double last = 1.0;
+    for (size_t j = 0; j < genv.size(); ++j) { if (std::isfinite (genv[j])) last = std::pow (10.0, genv[j] / 20); gl[j] = last; }
+    std::vector<double> g ((size_t) n, 1.0);
+    if (gl.empty()) return g;
+    for (int64 i = 0; i < n; ++i)
+    {
+        const double pos = (double) i / hop - 1.0;   // frame j covers samples j*hop .. j*hop + 2*hop, centre j*hop + hop
+        const int64 j0 = (int64) std::floor (pos);
+        const double fr = pos - (double) j0;
+        auto at = [&] (int64 j) { return gl[(size_t) jlimit<int64> (0, (int64) gl.size() - 1, j)]; };
+        g[(size_t) i] = at (j0) + (at (j0 + 1) - at (j0)) * fr;
+    }
+    return g;
+}
+
+static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double sr, bool keepAll)
+{
+    std::vector<char> k ((size_t) n, keepAll ? 1 : 0);
+    if (keepAll) return k;
+    auto keep = [&] (int64 a, int64 len) { for (int64 i = std::max<int64> (0, a); i < std::min (n, a + len); ++i) k[(size_t) i] = 1; };
+    auto ms = [&] (double v) { return (int64) (v * sr / 1000.0); };
+    for (auto& g : segs)
+    {
+        const auto& kd = g.kind;
+        if (kd == "stem" || kd == "program" || kd.startsWith ("level_ramp")) keep (g.start, g.len);
+        else if (kd == "step_response") { keep (g.tUp - ms (250), ms (750)); keep (g.tDown - ms (250), ms (1000)); }
+        else if (kd == "bursts" || kd.startsWith ("sib_")) { keep (g.start, ms (600)); }
+        else if (kd == "transients") keep (g.start, ms (1000));
+        else if (kd == "crest" || kd == "pink" || kd == "target_noise") { keep (g.start, ms (300)); keep (g.aStart, ms (300)); }
+        else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
+    }
+    return k;
+}
+
+static bool writeCompact (const File& f, const std::vector<std::vector<float>>& out, const std::vector<float>& x, const std::vector<float>& genv,
+                          const std::vector<char>& keep, double sr, double& gainDb, Array<var>& regions)
+{
+    const int64 n = (int64) x.size();
+    const auto g = gainCurve (genv, n, sr);
+    std::vector<std::vector<float>> res (out.size(), std::vector<float> ((size_t) n, 0.0f));
+    for (size_t c = 0; c < out.size(); ++c)
+        for (int64 i = 0; i < n; ++i) if (keep[(size_t) i]) res[c][(size_t) i] = (float) (out[c][(size_t) i] - x[(size_t) i] * g[(size_t) i]);
+    for (int64 i = 0; i < n;)   // kept regions, for readers
+    {
+        if (! keep[(size_t) i]) { ++i; continue; }
+        int64 j = i; while (j < n && keep[(size_t) j]) ++j;
+        regions.add (var (Array<var> { (int) i, (int) (j - i) })); i = j;
+    }
+    std::vector<const float*> ch; for (auto& v : res) ch.push_back (v.data());
+    return writeFlac (f, ch, n, sr, gainDb);
+}
+
+static std::vector<float> readMonoAll (const File& f, std::vector<std::vector<float>>* all = nullptr)
+{
+    AudioFormatManager afm; afm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> rd (afm.createReaderFor (f));
+    if (rd == nullptr) return {};
+    AudioBuffer<float> b ((int) rd->numChannels, (int) rd->lengthInSamples);
+    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+    if (all) { all->clear(); for (int c = 0; c < b.getNumChannels(); ++c) all->emplace_back (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples()); }
+    return std::vector<float> (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples());
+}
+
+static std::vector<float> readNpyF (const File& f)
+{
+    MemoryBlock mb; f.loadFileAsData (mb);
+    if (mb.getSize() < 12) return {};
+    const auto* b = static_cast<const uint8*> (mb.getData());
+    const size_t off = 10 + (size_t) (b[8] | (b[9] << 8)), cnt = (mb.getSize() - off) / 4;
+    std::vector<float> v (cnt); std::memcpy (v.data(), b + off, cnt * 4);
+    return v;
+}
+
+// a take's output audio (all channels), whatever way it was stored; compact takes are rebuilt (silence outside kept regions)
+static std::vector<std::vector<float>> readTakeOutput (const File& dir, const var& take)
+{
+    std::vector<std::vector<float>> out;
+    const auto mode = take["audio"].toString();
+    if (mode == "none") return out;
+    const File af = dir.getChildFile (take["file"].toString());
+    readMonoAll (af, &out);
+    const double gdb = (double) take["flac_gain_db"];
+    const float undo = (float) std::pow (10.0, -gdb / 20);
+    for (auto& c : out) for (auto& v : c) v *= undo;
+    if (mode == "compact")
+    {
+        auto x = loadMono (dir.getChildFile (take["input"].toString()));
+        const float xu = (float) std::pow (10.0, -(double) take["input_gain_db"] / 20);   // void -> 0 dB
+        for (auto& v : x) v *= xu;
+        const auto genv = readNpyF (dir.getChildFile (take["gain_env"].toString()));
+        const double sr = take["sample_rate"].isVoid() ? 48000.0 : (double) take["sample_rate"];
+        const auto g = gainCurve (genv, (int64) x.size(), sr);
+        std::vector<char> keep (x.size(), 0);
+        if (auto* rg = take["audio_regions"].getArray()) for (auto& q : *rg) for (int64 i = (int64) q[0]; i < (int64) q[0] + (int64) q[1] && i < (int64) x.size(); ++i) keep[(size_t) i] = 1;
+        for (auto& c : out) for (size_t i = 0; i < c.size() && i < x.size(); ++i) c[i] = keep[i] ? (float) (c[i] + x[i] * g[i]) : 0.0f;
+    }
+    return out;
+}
 
 // ======================================================================= rendering
 struct Render
@@ -1666,8 +1794,9 @@ static int runJob (Job job)
         say ("Rendering " + String ((int) combos.size()) + " take(s) of " + String ((double) N / sr, 1) + " s at " + String ((int) sr) + " Hz -> " + outDir.getFullPathName());
 
         // ---- input
-        double inGain = 0;
+        double inGain = 0, curInGain = 0;
         { std::vector<const float*> ch { stim.x.data() }; writeFlac (outDir.getChildFile ("input.flac"), ch, N, sr, inGain); }
+        curInGain = inGain;
         if (job.npy) writeNpy (outDir.getChildFile ("input.npy"), stim.x.data(), N);
 
         auto setFor = [&] (const std::vector<float>& c)
@@ -1719,13 +1848,19 @@ static int runJob (Job job)
             if (! r.finite) warnings.add (name + ": the output contains NaN or infinite values.");
 
             std::vector<const float*> ch; for (auto& v : r.out) ch.push_back (v.data());
-            double flacGain = 0;
-            writeFlac (outDir.getChildFile ("takes/" + name + ".flac"), ch, n, sr, flacGain);
-            if (job.npy) { std::vector<float> il; for (int64 i = 0; i < n; ++i) for (auto* p : ch) il.push_back (p[i]); writeNpy (outDir.getChildFile ("takes/" + name + ".npy"), il.data(), (int64) il.size(), (int) ch.size()); }
-
             const auto& y = r.out[0];
             const auto genv = gainEnvelope (st.x, y, sr);
             writeNpy (outDir.getChildFile ("env/" + name + "_gain.npy"), genv.data(), (int64) genv.size());
+            double flacGain = 0;
+            String audioFile;
+            Array<var> regions;
+            if (job.audioMode == 1) { audioFile = "takes/" + name + ".flac"; writeFlac (outDir.getChildFile (audioFile), ch, n, sr, flacGain); }
+            else if (job.audioMode == 0)
+            {
+                audioFile = "takes/" + name + ".res.flac";
+                writeCompact (outDir.getChildFile (audioFile), r.out, st.x, genv, keepMask (st.segs, n, sr, kind == "sweep"), sr, flacGain, regions);
+            }
+            if (job.npy) { std::vector<float> il; for (int64 i = 0; i < n; ++i) for (auto* p : ch) il.push_back (p[i]); writeNpy (outDir.getChildFile ("takes/" + name + ".npy"), il.data(), (int64) il.size(), (int) ch.size()); }
 
             // take-level numbers
             double xy = 0, xx = 0, yy = 0, peak = 0, stereo = 0;
@@ -1733,8 +1868,12 @@ static int runJob (Job job)
             if (r.out.size() > 1) for (int64 i = 0; i < n; ++i) { const double d = r.out[0][(size_t) i] - r.out[1][(size_t) i]; stereo += d * d; }
             const double a = xx > 0 ? xy / xx : 0, resid = std::max (0.0, yy - 2 * a * xy + a * a * xx);
             auto* t = new DynamicObject();
-            t->setProperty ("take", name); t->setProperty ("kind", kind); t->setProperty ("file", "takes/" + name + ".flac");
+            t->setProperty ("take", name); t->setProperty ("kind", kind); t->setProperty ("file", audioFile);
+            t->setProperty ("audio", job.audioMode == 1 ? "full" : job.audioMode == 2 ? "none" : "compact");
+            t->setProperty ("sample_rate", sr);
+            if (job.audioMode == 0) t->setProperty ("audio_regions", regions);
             t->setProperty ("input", kind == "sweep" ? "takes/" + name + "_input.flac" : String ("input.flac"));
+            t->setProperty ("input_gain_db", num (curInGain, 4));   // the input file was scaled by this to stay clip-safe
             t->setProperty ("split", sp);
             t->setProperty ("params", paramsVar (c));
             if (mov != nullptr) { t->setProperty ("moving", movRole); t->setProperty ("moving_curve", "takes/" + name + "_param.npy"); }
@@ -1812,7 +1951,9 @@ static int runJob (Job job)
                 double g = 0; std::vector<const float*> ch { ps2.x.data() };
                 writeFlac (outDir.getChildFile ("takes/" + name + "_input.flac"), ch, n, sr, g);
                 writeNpy (outDir.getChildFile ("takes/" + name + "_param.npy"), curve.data(), n);
+                curInGain = g;
                 doTake (name, base, "sweep", "train", ps2, ps[r.param], &curve, r.key);
+                curInGain = inGain;
                 ++sweepsDone;
                 if (gCancel.load()) { say ("Cancelled during the sweeps."); return 2; }
             }
@@ -1975,17 +2116,118 @@ static File writeAnalysisPack (const File& dir, bool withAudio, String& err)
     ZipFile::Builder zb;
     const String root = dir.getFileName() + "/";
     auto add = [&] (const File& f) { if (f.existsAsFile()) zb.addFile (f, 9, root + f.getRelativePathFrom (dir).replaceCharacter ('\\', '/')); };
-    for (auto name : { "manifest.json", "job.json", "segments.jsonl", "takes.jsonl", "report.html", "input.flac", "context.txt" }) add (dir.getChildFile (name));
+    for (auto name : { "manifest.json", "job.json", "report.html", "input.flac", "context.txt" }) add (dir.getChildFile (name));
     for (auto& f : dir.getChildFile ("env").findChildFiles (File::findFiles, false, "*.npy")) add (f);
-    for (auto& f : dir.getChildFile ("takes").findChildFiles (File::findFiles, false, "sweep_*_input.flac;sweep_*_param.npy")) add (f);
+    for (auto& f : dir.getChildFile ("takes").findChildFiles (File::findFiles, false, "sweep_*_input.flac;sweep_*_param.npy;*.res.flac")) add (f);
     for (auto& f : dir.getChildFile ("compare").findChildFiles (File::findFiles, false, "*")) add (f);
-    if (withAudio) for (auto& f : dir.getChildFile ("takes").findChildFiles (File::findFiles, false, "*.flac")) if (! f.getFileName().startsWith ("sweep_")) add (f);
+
+    // older captures stored full audio: convert each take to compact audio and add waveshape snapshots, in the pack only
+    const File tmp = File::getSpecialLocation (File::tempDirectory).getChildFile ("smpl-pack-" + String (Random::getSystemRandom().nextInt64()));
+    tmp.createDirectory();
+    StringArray takeLines, segLines;
+    takeLines.addLines (dir.getChildFile ("takes.jsonl").loadFileAsString());
+    segLines.addLines (dir.getChildFile ("segments.jsonl").loadFileAsString());
+    bool converted = false;
+    Stim stim (48000, 1); String serr;
+    const bool haveStim = loadStimFrom (dir, stim, serr);
+    String outTakes, outSegs;
+    std::map<String, std::vector<std::vector<float>>> fullOut;   // per take, only while converting
+    for (auto& l : takeLines)
+    {
+        if (l.trim().isEmpty()) continue;
+        auto t = JSON::parse (l);
+        const String tn = t["take"].toString(), file = t["file"].toString();
+        const File full = dir.getChildFile (file);
+        const bool isFull = t["audio"].toString() != "compact" && t["audio"].toString() != "none" && file.endsWith (".flac") && ! file.endsWith (".res.flac") && full.existsAsFile();
+        if (isFull && withAudio) add (full);
+        if (isFull && ! withAudio && haveStim)
+        {
+            std::vector<std::vector<float>> out; readMonoAll (full, &out);
+            const float undo = (float) std::pow (10.0, -(double) t["flac_gain_db"] / 20);
+            for (auto& c : out) for (auto& v : c) v *= undo;
+            const bool sweep = t["kind"].toString() == "sweep";
+            const auto x = sweep ? loadMono (dir.getChildFile (t["input"].toString())) : stim.x;
+            const auto genv = readNpyF (dir.getChildFile (t["gain_env"].toString()));
+            if (! out.empty() && out[0].size() == x.size())
+            {
+                std::vector<Seg> segs = sweep ? std::vector<Seg> { Seg { "p", "program", 0, (int64) x.size() } } : stim.segs;
+                double gdb = 0; Array<var> regions;
+                const File rf = tmp.getChildFile (tn + ".res.flac");
+                const double sr = (double) JSON::parse (dir.getChildFile ("manifest.json"))["host"]["sample_rate"];
+                if (writeCompact (rf, out, x, genv, keepMask (segs, (int64) x.size(), sr, sweep), sr, gdb, regions))
+                {
+                    zb.addFile (rf, 9, root + "takes/" + tn + ".res.flac");
+                    if (auto* o = t.getDynamicObject())
+                    {
+                        o->setProperty ("file", "takes/" + tn + ".res.flac"); o->setProperty ("audio", "compact");
+                        o->setProperty ("flac_gain_db", num (gdb, 3)); o->setProperty ("audio_regions", regions); o->setProperty ("sample_rate", sr);
+                        // the x used above relative to the stored input file
+                        const auto xf = loadMono (dir.getChildFile (t["input"].toString()));
+                        float pa = 0, pb = 0; for (auto v : x) pa = std::max (pa, std::abs (v)); for (auto v : xf) pb = std::max (pb, std::abs (v));
+                        o->setProperty ("input_gain_db", num (pa > 0 && pb > 0 ? 20 * std::log10 ((double) pb / pa) : 0.0, 4));
+                    }
+                    converted = true;
+                    if (! sweep) fullOut[tn] = { out[0] };
+                }
+            }
+        }
+        outTakes << JSON::toString (t, true, 6) << "\n";
+    }
+    // waveshape snapshots for steady tones that don't have them yet
+    for (auto& l : segLines)
+    {
+        if (l.trim().isEmpty()) continue;
+        auto sg = JSON::parse (l);
+        const String kind = sg["kind"].toString(), tn = sg["take"].toString();
+        if ((kind.startsWith ("static_step") || kind.startsWith ("tone")) && sg["m"]["cycle_out"].isVoid() && fullOut.count (tn) && (double) sg["freq_hz"] > 0)
+            if (auto* m = sg["m"].getDynamicObject())
+            {
+                const auto& y = fullOut[tn][0];
+                const int64 a0 = (int64) sg["analysis_start"], n0 = (int64) sg["analysis_length"];
+                if (a0 >= 0 && a0 + n0 <= (int64) y.size())
+                {
+                    m->setProperty ("cycle_in", cycleSnapshot (stim.x.data() + a0, n0, a0, (double) sg["freq_hz"], 48000.0));
+                    m->setProperty ("cycle_out", cycleSnapshot (y.data() + a0, n0, a0, (double) sg["freq_hz"], 48000.0));
+                }
+            }
+        outSegs << JSON::toString (sg, true, 6) << "\n";
+    }
+    const File tt = tmp.getChildFile ("takes.jsonl"), ts = tmp.getChildFile ("segments.jsonl");
+    tt.replaceWithText (converted ? outTakes : dir.getChildFile ("takes.jsonl").loadFileAsString());
+    ts.replaceWithText (converted ? outSegs : dir.getChildFile ("segments.jsonl").loadFileAsString());
+    zb.addFile (tt, 9, root + "takes.jsonl");
+    zb.addFile (ts, 9, root + "segments.jsonl");
+
     const File out = dir.getSiblingFile (dir.getFileName() + (withAudio ? " (full pack).zip" : " (analysis pack).zip"));
     out.deleteFile();
-    FileOutputStream os (out);
-    if (! os.openedOk()) { err = "can't write " + out.getFullPathName(); return {}; }
-    double prog = 0;
-    if (! zb.writeToStream (os, &prog)) { err = "zip failed"; return {}; }
-    return out;
+    bool ok = false;
+    {
+        FileOutputStream os (out);
+        if (! os.openedOk()) err = "can't write " + out.getFullPathName();
+        else { double prog = 0; ok = zb.writeToStream (os, &prog); if (! ok) err = "zip failed"; }
+    }
+    tmp.deleteRecursively();
+    return ok ? out : File();
+}
+
+// rebuild listenable FLACs from compact audio (silence outside the kept regions): smpl-capture --expand <folder>
+static int expandCapture (const File& dir)
+{
+    StringArray lines; lines.addLines (dir.getChildFile ("takes.jsonl").loadFileAsString());
+    int n = 0;
+    for (auto& l : lines)
+    {
+        if (l.trim().isEmpty()) continue;
+        const auto t = JSON::parse (l);
+        if (t["audio"].toString() != "compact") continue;
+        const auto out = readTakeOutput (dir, t);
+        if (out.empty()) continue;
+        std::vector<const float*> ch; for (auto& c : out) ch.push_back (c.data());
+        double g = 0;
+        writeFlac (dir.getChildFile ("takes/" + t["take"].toString() + ".expanded.flac"), ch, (int64) out[0].size(), t["sample_rate"].isVoid() ? 48000.0 : (double) t["sample_rate"], g);
+        ++n;
+    }
+    say ("Expanded " + String (n) + " take(s) to takes/*.expanded.flac (silence outside the kept regions).");
+    return 0;
 }
 } // namespace cap

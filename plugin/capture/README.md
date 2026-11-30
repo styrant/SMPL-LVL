@@ -58,6 +58,13 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
 
 **Export analysis pack (step 5):** once a capture finishes, this makes a small zip to send for analysis. It holds the settings, measurements, the 1 ms gain envelopes, the test signal and any compare results. That's typically about 10% of the full folder; for example, 153 MB becomes 15 MB. Tick *include take audio* for the full set.
 
+**Audio storage (Render page):**
+- **Compact** (default): each take stores only what the gain envelope can't explain (output − input × gain), and only in the parts worth keeping: whole vocal stems, program and level ramps, the edges of level steps, and the starts of bursts, transients and tones. Everything else is silence, which FLAC stores almost for free. Captures are roughly a third to a half the size; the measurements are unaffected (they're made before saving).
+- **Full:** every take's complete output, as before.
+- **None:** measurements and envelopes only.
+
+`smpl-capture --expand <capture folder>` rebuilds compact takes to ordinary audio (`takes/*.expanded.flac`, to about −115 dB). **Export analysis pack** also converts older full captures to compact audio, so their packs include the audio at a small size.
+
 **Worst moments (Compare report):** the 10 places where the two plug-ins differ most, each with a plot of reference vs candidate gain around it.
 
 It still works from a terminal for scripted runs:
@@ -69,6 +76,7 @@ smpl-capture --compare <reference> <candidate> [out]   compare two captures (tak
 smpl-capture --pack <capture folder> [--full]          make an analysis pack zip
 smpl-capture --batch job1.json job2.json ...           run several saved setups in a row
 smpl-capture --consensus <out> <capture>... [--candidate <capture>]   consensus target from Target captures
+smpl-capture --expand <capture folder>                 rebuild compact takes as ordinary audio
 ```
 
 The steps in more detail:
@@ -133,7 +141,7 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 | file | contents |
 |---|---|
 | `input.flac` | the test signal (mono). Every take is aligned to it sample for sample (the plug-in's latency is removed). |
-| `takes/take_NNNN.flac` | the output for one parameter setting |
+| `takes/take_NNNN.flac` or `.res.flac` | the output for one parameter setting (full), or its compact residual |
 | `takes/sweep_<role>.flac`, `_input.flac`, `_param.npy` | output while one control moves slowly over program material, with its value at every sample |
 | `takes.jsonl` | one row per take. **Parameters:** the values in normalised and display form, and the train/val/test split. **Alignment and file:** latency and FLAC gain. **Level:** peak, LUFS in and out, best-fit gain and null residual. **Stereo:** the difference between channels. |
 | `segments.jsonl` | one row per take and test segment: what was played (kind, frequency, level, position) and what was measured (see below) |

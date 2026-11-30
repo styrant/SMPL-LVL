@@ -25,6 +25,10 @@ The same loop works for every project:
   4. **Render:** set it up once; it applies to all of them.
   5. **Start** runs them all in one go, each into its own folder.
 - **Different setups or types:** *Add to batch queue* saves the current setup instead of running it. Build up several, then click *Run queue*.
+- **Disk space.** Leave **Audio storage** on *Compact* (the default). To shrink captures made before 0.9.0, export their analysis packs: the pack converts the audio to compact form. For a whole folder of captures, in a Command Prompt:
+  ```
+  for /d %F in ("%USERPROFILE%\Documents\SMPL Captures\*") do smpl-capture.exe --pack "%F"
+  ```
 - **Sending results.** Send the **analysis pack**, plus `compare.json` or `consensus_target.json` when you have them. Full audio is only needed if asked.
 
 ## 1. A median 1176 (and LA-2A)

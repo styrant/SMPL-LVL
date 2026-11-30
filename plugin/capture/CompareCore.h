@@ -166,8 +166,8 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
             std::vector<var> stems; for (auto& s : sa) if (s["kind"].toString() == "stem") stems.push_back (s);
             if (! stems.empty())
             {
-                const auto ya = readFlacCh0 (A.dir.getChildFile (ta["file"].toString()), (double) ta["flac_gain_db"]);
-                const auto yb = readFlacCh0 (B.dir.getChildFile (tb["file"].toString()), (double) tb["flac_gain_db"]);
+                const auto oa = readTakeOutput (A.dir, ta), ob = readTakeOutput (B.dir, tb);   // full or compact audio
+                const std::vector<float> ya = oa.empty() ? std::vector<float>() : oa[0], yb = ob.empty() ? std::vector<float>() : ob[0];
                 double ea = 0, eb = 0, ed = 0;
                 for (auto& s : stems)
                     for (int64 i = (int64) s["start"]; i < (int64) s["start"] + (int64) s["length"] && i < (int64) std::min (ya.size(), yb.size()); ++i)
