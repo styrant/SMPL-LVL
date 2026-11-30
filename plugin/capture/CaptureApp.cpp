@@ -103,6 +103,15 @@ struct State
     }
     cap::Host host;               // the plug-in as loaded for the UI (parameter names, value text)
     String pluginPath, pluginName, pluginId;   // pluginName: the plug-in inside a shell file (Waves)
+    // several plug-ins in one session: each keeps its own control mapping and starting state
+    struct Entry
+    {
+        PluginDescription desc; String state; std::vector<std::pair<String, String>> rows; bool visited = false;
+        bool mapped() const { return std::any_of (rows.begin(), rows.end(), [] (auto& r) { return r.first.isNotEmpty(); }); }
+    };
+    std::vector<Entry> chosen;
+    int current = -1;
+    std::function<void (int)> switchTo;   // set by the main window: save the current plug-in's setup, load another
     int type = 0;                 // 0 = not chosen yet
     std::function<void()> changed;
     bool loaded() const { return host.inst != nullptr; }
@@ -126,7 +135,8 @@ public:
         styleLabel (info, 13, col::ink); info.setJustificationType (Justification::topLeft);
         styleLabel (scanText, 12, col::dim);
         styleLabel (failedText, 12, col::warn);
-        for (Component* c : std::initializer_list<Component*> { &title, &sub, &search, &list, &addFile, &rescan, &info, &scanText, &bar, &failedText }) addAndMakeVisible (c);
+        styleLabel (chosenText, 12, col::ink);
+        for (Component* c : std::initializer_list<Component*> { &title, &sub, &search, &list, &addFile, &rescan, &info, &scanText, &bar, &failedText, &chosenText }) addAndMakeVisible (c);
         addChildComponent (showUi);
         showUi.onClick = [this] { st.openWindow(); };
         cache.load();
@@ -148,6 +158,7 @@ public:
         showUi.setBounds (bottom.removeFromRight (170).withSizeKeepingCentre (170, 30)); bottom.removeFromRight (8);
         info.setBounds (bottom);
         failedText.setBounds (r.removeFromBottom (20));
+        chosenText.setBounds (r.removeFromBottom (20));
         auto sc = r.removeFromBottom (24);
         bar.setBounds (sc.removeFromRight (220).reduced (0, 4)); sc.removeFromRight (10); scanText.setBounds (sc);
         r.removeFromBottom (6);
@@ -157,13 +168,13 @@ public:
     // load a plug-in by its scan identifier (used when loading a saved setup)
     bool selectById (const String& id)
     {
-        if (auto d = cache.list.getTypeForIdentifierString (id)) { load (*d); return true; }
+        if (auto d = cache.list.getTypeForIdentifierString (id)) { st.chosen.clear(); st.current = -1; st.chosen.push_back ({ *d }); if (st.switchTo) st.switchTo (0); return true; }
         return false;
     }
     void loadFile (const String& path, const String& name)   // setups saved before the scan existed
     {
-        for (auto& d : all) if (d.fileOrIdentifier == path && (name.isEmpty() || d.name.equalsIgnoreCase (name))) { load (d); return; }
-        for (auto& d : all) if (name.isNotEmpty() && d.name.equalsIgnoreCase (name)) { load (d); return; }   // the file moved
+        for (auto& d : all) if ((d.fileOrIdentifier == path && (name.isEmpty() || d.name.equalsIgnoreCase (name))) || (name.isNotEmpty() && d.name.equalsIgnoreCase (name)))
+        { st.chosen.clear(); st.current = -1; st.chosen.push_back ({ d }); if (st.switchTo) st.switchTo (0); return; }
         status ("That plug-in isn't in the scanned list yet. Rescan, or use Add file.", col::warn);
     }
 
@@ -173,15 +184,41 @@ private:
     {
         if (row >= shown.size()) return;
         const auto& d = shown.getReference (row);
-        if (sel) { g.setColour (col::acc.withAlpha (0.25f)); g.fillRect (0, 0, w, h); }
+        const int ci = chosenIndex (d);
+        if (ci >= 0 && ci == st.current) { g.setColour (col::acc.withAlpha (0.18f)); g.fillRect (0, 0, w, h); }
+        ignoreUnused (sel);
+        auto box = Rectangle<float> (10, (float) h / 2 - 7, 14, 14);
+        g.setColour (ci >= 0 ? col::acc : col::edge.brighter (0.3f));
+        if (ci >= 0) g.fillRoundedRectangle (box, 3); else g.drawRoundedRectangle (box, 3, 1.2f);
+        if (ci >= 0) { g.setColour (col::onAcc); g.setFont (font (11, true)); g.drawText (String (ci + 1), box, Justification::centred); }
         g.setColour (col::ink); g.setFont (font (13.5f));
-        g.drawText (d.name, 10, 0, w / 2, h, Justification::centredLeft);
+        g.drawText (d.name, 34, 0, w / 2 - 24, h, Justification::centredLeft);
         g.setColour (col::dim); g.setFont (font (12));
         g.drawText (d.manufacturerName, w / 2, 0, w / 4, h, Justification::centredLeft);
         g.setFont (font (11));
         g.drawText (File (d.fileOrIdentifier).getFileNameWithoutExtension(), w * 3 / 4, 0, w / 4 - 10, h, Justification::centredRight);
     }
-    void selectedRowsChanged (int row) override { if (row >= 0 && row < shown.size()) load (shown[row]); }
+    // click: tick (and open) a plug-in, click again: untick. Ticked plug-ins are captured together.
+    void listBoxItemClicked (int row, const MouseEvent&) override
+    {
+        if (row < 0 || row >= shown.size()) return;
+        const auto d = shown[row];
+        const int ci = chosenIndex (d);
+        if (ci < 0) { st.chosen.push_back ({ d }); if (st.switchTo) st.switchTo ((int) st.chosen.size() - 1); }
+        else
+        {
+            const bool wasCurrent = ci == st.current;
+            st.chosen.erase (st.chosen.begin() + ci);
+            if (st.current > ci) --st.current;
+            if (wasCurrent) { st.current = -1; if (! st.chosen.empty() && st.switchTo) st.switchTo (0); }
+        }
+        list.repaint(); showChosen();
+    }
+    int chosenIndex (const PluginDescription& d) const
+    {
+        for (size_t i = 0; i < st.chosen.size(); ++i) if (st.chosen[i].desc.createIdentifierString() == d.createIdentifierString()) return (int) i;
+        return -1;
+    }
 
     void refilter()
     {
@@ -237,6 +274,23 @@ private:
                               [this] (const FileChooser& fc) { if (fc.getResult() != File()) { search.setText (fc.getResult().getFileNameWithoutExtension()); startScan (false, { fc.getResult().getFullPathName() }); } });
     }
     void status (const String& t, Colour c) { info.setColour (Label::textColourId, c); info.setText (t, dontSendNotification); }
+public:
+    void showChosen()
+    {
+        StringArray n; for (auto& e : st.chosen) n.add (e.desc.name);
+        chosenText.setText (st.chosen.size() > 1 ? String ((int) st.chosen.size()) + " plug-ins selected (captured together, in this order): " + n.joinIntoString (",  ")
+                                                 : String ("Tick one plug-in, or several to capture them together with one setup."), dontSendNotification);
+        list.repaint();
+    }
+    void showLoaded (const PluginDescription& d, bool ok, const String& err)
+    {
+        showUi.setVisible (ok);
+        if (ok) status (d.name + " " + d.version + " by " + d.manufacturerName + "\n" + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / "
+                        + String (st.host.numOut) + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", col::ink);
+        else status ("Couldn't load " + d.name + ": " + err + (d.manufacturerName.containsIgnoreCase ("waves") ? "  (check it's activated in Waves Central)" : ""), col::warn);
+        showChosen();
+    }
+private:
     void timerCallback() override {}
 
     void load (const PluginDescription& d)
@@ -270,7 +324,7 @@ private:
     std::unique_ptr<cap::Scanner> scanner;
     bool scanning = false;
     double progress = 0;
-    Label title, sub, info, scanText, failedText;
+    Label title, sub, info, scanText, failedText, chosenText;
     TextEditor search;
     ListBox list;
     ProgressBar bar { progress };
@@ -368,6 +422,7 @@ public:
     int paramIndex() const { return param.getSelectedId() - 2; }
     void refreshKeepingChoice() { const int id = param.getSelectedId(); const auto v = values.getText(); refill(); param.setSelectedId (id, dontSendNotification); values.setText (v, false); update(); }
     void setParam (int idx, const String& vals) { param.setSelectedId (idx + 2, dontSendNotification); values.setText (vals, false); update(); }
+    String valuesText() const { return values.getText(); }
     bool resolve (std::vector<float>& out) const
     {
         auto* ps = st.params();
@@ -434,11 +489,59 @@ public:
         sub.setText ("Set your starting point in the plug-in window first (presets, any setting): every take starts from it. Then pick the parameter for each role. Values: n=5, -30 dB, -20, -10, fixed -6, norm: 0, .5, 1, or all / choice names.", dontSendNotification);
         sub.setJustificationType (Justification::topLeft);
         addAndMakeVisible (title); addAndMakeVisible (sub); addAndMakeVisible (view); addAndMakeVisible (showUi);
+        addChildComponent (pluginSel); addChildComponent (prevBtn); addChildComponent (nextBtn);
         showUi.onClick = [this] { st.openWindow(); };
+        pluginSel.onChange = [this] { const int i = pluginSel.getSelectedId() - 1; if (i >= 0 && i != st.current && st.switchTo) st.switchTo (i); };
+        prevBtn.onClick = [this] { if (st.current > 0 && st.switchTo) st.switchTo (st.current - 1); };
+        nextBtn.onClick = [this] { if (st.current + 1 < (int) st.chosen.size() && st.switchTo) st.switchTo (st.current + 1); };
         view.setViewedComponent (&inner, false); view.setScrollBarsShown (true, false);
     }
     // after the plug-in window closes: show the new current values, keep the choices
     void refreshLabels() { for (auto& r : rows) r->refreshKeepingChoice(); }
+    void showPlugins()
+    {
+        const bool many = st.chosen.size() > 1;
+        pluginSel.setVisible (many); prevBtn.setVisible (many); nextBtn.setVisible (many);
+        pluginSel.clear (dontSendNotification);
+        for (size_t i = 0; i < st.chosen.size(); ++i)
+            pluginSel.addItem (String ((int) i + 1) + ". " + st.chosen[i].desc.name + (st.chosen[i].mapped() || (int) i == st.current ? String() : String ("   (will be auto-matched)")), (int) i + 1);
+        pluginSel.setSelectedId (st.current + 1, dontSendNotification);
+        prevBtn.setEnabled (st.current > 0); nextBtn.setEnabled (st.current + 1 < (int) st.chosen.size());
+        resized();
+    }
+    // what each row points at, by parameter name (so it can be carried to another plug-in)
+    std::vector<std::pair<String, String>> snapshot() const
+    {
+        std::vector<std::pair<String, String>> v;
+        auto* ps = st.params();
+        for (auto& r : rows)
+        {
+            const int i = r->paramIndex();
+            v.push_back ({ ps != nullptr && i >= 0 && i < ps->size() ? (*ps)[i]->getName (100) : String(), r->valuesText() });
+        }
+        return v;
+    }
+    // apply a mapping; fuzzy = it came from another plug-in, so match names loosely
+    void applyMapping (const std::vector<std::pair<String, String>>& m, bool fuzzy)
+    {
+        auto* ps = st.params();
+        if (ps == nullptr) return;
+        auto find = [&] (const String& want) -> int
+        {
+            if (want.isEmpty()) return -1;
+            for (int i = 0; i < ps->size(); ++i) if ((*ps)[i]->getName (100).equalsIgnoreCase (want)) return i;
+            if (! fuzzy) return -1;
+            const auto key = want.upToFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf ("(", false, false).trim();
+            for (int i = 0; i < ps->size(); ++i) if ((*ps)[i]->getName (100).containsIgnoreCase (want) || want.containsIgnoreCase ((*ps)[i]->getName (100))) return i;
+            if (key.length() >= 3) for (int i = 0; i < ps->size(); ++i) if ((*ps)[i]->getName (100).containsIgnoreCase (key)) return i;
+            return -1;
+        };
+        for (size_t k = 0; k < rows.size() && k < m.size(); ++k)
+        {
+            const int i = find (m[k].first);
+            if (i >= 0) rows[k]->setParam (i, m[k].second);
+        }
+    }
     void rebuild()
     {
         rows.clear();
@@ -454,6 +557,8 @@ public:
     {
         auto r = getLocalBounds();
         { auto t = r.removeFromTop (30); showUi.setBounds (t.removeFromRight (170)); title.setBounds (t); }
+        if (pluginSel.isVisible())
+        { r.removeFromTop (6); auto t = r.removeFromTop (28); prevBtn.setBounds (t.removeFromLeft (36)); t.removeFromLeft (6); nextBtn.setBounds (t.removeFromRight (36)); t.removeFromRight (6); pluginSel.setBounds (t); r.removeFromTop (4); }
         sub.setBounds (r.removeFromTop (38)); r.removeFromTop (6);
         view.setBounds (r);
         const int w = r.getWidth() - 12;
@@ -467,7 +572,8 @@ public:
     }
     std::vector<std::unique_ptr<RoleRow>> rows;
     std::function<void()> onChange;
-    TextButton showUi { "Open plug-in window" };
+    TextButton showUi { "Open plug-in window" }, prevBtn { "<" }, nextBtn { ">" };
+    ComboBox pluginSel;
 private:
     struct Inner final : Component
     {
@@ -510,6 +616,10 @@ public:
         realtime.setButtonText ("Render in real-time mode (for plug-ins that behave differently offline)");
         adaptive.setButtonText ("Adaptive: probe for thresholds first and add fine steps around them (gates, knees)");
         longTails.setButtonText ("Long release tests, 12 s (opto compressors, slow levellers)");
+        withSat.setButtonText ("Compression: include saturation / tone tests (one run for dynamics and colour)");
+        withSat.setToggleState (true, dontSendNotification);
+        withSat.onClick = [this] { if (onChange) onChange(); };
+        longTails.onClick = [this] { if (onChange) onChange(); };
         styleLabel (lContext, 13, col::dim); lContext.setText ("Context", dontSendNotification);
         context.setMultiLine (true, true); context.setReturnKeyStartsNewLine (true); context.setFont (font (13.5f));
         context.setTextToShowWhenEmpty ("Optional: anything useful about this plug-in or capture. What it does, how its controls behave, "
@@ -517,7 +627,7 @@ public:
         browseStems.onClick = [this] { pickFolder (stems); };
         browseOut.onClick = [this] { pickFolder (out); outEdited = true; };
         for (Component* c : std::initializer_list<Component*> { &title, &lStrategy, &strategy, &lRandom, &randomN, &estimate, &sweeps, &lStems, &stems, &browseStems,
-                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &adaptive, &longTails, &saveJob, &loadJob, &lContext, &context })
+                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &adaptive, &longTails, &withSat, &saveJob, &loadJob, &lContext, &context })
             addAndMakeVisible (c);
     }
     void resized() override
@@ -535,6 +645,7 @@ public:
         realtime.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         adaptive.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         longTails.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        withSat.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         r.removeFromTop (8);
         { auto x = r.removeFromTop (jmax (60, r.getHeight() - 52)); lContext.setBounds (x.removeFromLeft (120).withHeight (30)); context.setBounds (x); }
         auto b = r.removeFromBottom (32);
@@ -555,7 +666,7 @@ public:
     TextButton browseStems { "Browse..." }, browseOut { "Browse..." }, saveJob { "Save setup..." }, loadJob { "Load setup..." };
     Label lContext;
     TextEditor context;
-    ToggleButton adaptive, longTails;
+    ToggleButton adaptive, longTails, withSat;
     ToggleButton sweeps, npy, realtime;
     bool outEdited = false;
     std::function<void()> onChange;
@@ -1106,6 +1217,7 @@ public:
     Main()
     {
         st.changed = [this] { onStateChanged(); };
+        st.switchTo = [this] (int i) { switchEntry (i); };
         st.windowClosed = [this] { controls.refreshLabels(); updateEstimate(); };
         static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run", "6   Compare", "7   Consensus" };
         for (int i = 0; i < 7; ++i)
@@ -1126,8 +1238,8 @@ public:
         render.onChange = [this] { updateEstimate(); };
         render.saveJob.onClick = [this] { saveJob(); };
         render.loadJob.onClick = [this] { loadJob(); };
-        runP.start.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } st.closeWindow(); runP.begin (j); };
-        runP.addQueue.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } runP.enqueue (j); };
+        runP.start.onClick = [this] { startAll (false); };
+        runP.addQueue.onClick = [this] { startAll (true); };
         runP.onBusy = [this] (bool b) { for (auto& s : steps) s.setEnabled (! b); back.setEnabled (! b && page > 0); };
         setSize (980, 680);
         show (0);
@@ -1177,6 +1289,61 @@ private:
         if (i == 4) runP.summary.setText (describe(), dontSendNotification);
         updateEstimate();
     }
+    // save the current plug-in's mapping and state, then load plug-in i with its own (or carried-over) setup
+    void switchEntry (int i)
+    {
+        if (i < 0 || i >= (int) st.chosen.size()) return;
+        if (st.current >= 0 && st.current < (int) st.chosen.size() && st.loaded())
+        {
+            auto& cur = st.chosen[(size_t) st.current];
+            cur.rows = controls.snapshot(); cur.state = st.stateBase64(); cur.visited = true;
+        }
+        st.closeWindow();
+        st.host.release();
+        auto& e = st.chosen[(size_t) i];
+        String err;
+        const bool ok = st.host.loadDesc (e.desc, 48000, 512, false, err);
+        st.current = i;
+        st.pluginPath = ok ? e.desc.fileOrIdentifier : String(); st.pluginName = ok ? e.desc.name : String(); st.pluginId = ok ? e.desc.createIdentifierString() : String();
+        if (ok && e.state.isNotEmpty()) { MemoryBlock mb; if (mb.fromBase64Encoding (e.state)) st.host.inst->setStateInformation (mb.getData(), (int) mb.getSize()); }
+        plugin.showLoaded (e.desc, ok, err);
+        controls.rebuild(); lastType = st.type; lastPlugin = st.pluginPath + "|" + st.pluginName;
+        if (ok)
+        {
+            if (e.mapped()) controls.applyMapping (e.rows, false);
+            else for (auto& o : st.chosen) if (&o != &e && o.mapped()) { controls.applyMapping (o.rows, true); break; }   // carry the first mapped plug-in's setup over
+        }
+        controls.showPlugins();
+        if (st.loaded() && st.type > 0) render.setDefaultOut (st.host.desc.name, st.type);
+        updateEstimate();
+    }
+    // Start / Add to queue: one job per selected plug-in
+    void startAll (bool toQueue)
+    {
+        std::vector<cap::Job> jobs;
+        StringArray problems;
+        const int keep = st.current;
+        const bool many = st.chosen.size() > 1;
+        const File base = File (render.out.getText().trim()).getParentDirectory();
+        for (int i = 0; i < (many ? (int) st.chosen.size() : 1); ++i)
+        {
+            if (many) switchEntry (i);
+            String err; auto j = buildJob (err);
+            if (err.isNotEmpty()) { problems.add ((many ? st.chosen[(size_t) i].desc.name + ": " : String()) + err); continue; }
+            if (many)
+            {
+                j.out = base.getChildFile (File::createLegalFileName (st.chosen[(size_t) i].desc.name + "_" + cap::typeName (st.type) + "_" + Time::getCurrentTime().formatted ("%Y%m%d_%H%M"))).getFullPathName();
+                for (int k = 2; File (j.out).exists() || std::any_of (jobs.begin(), jobs.end(), [&] (auto& q) { return q.out == j.out; }); ++k) j.out = j.out.upToLastOccurrenceOf (" (", false, false) + " (" + String (k) + ")";
+                j.context = (j.context + "\nPlug-in: " + st.chosen[(size_t) i].desc.name).trim();
+            }
+            jobs.push_back (j);
+        }
+        if (many && keep >= 0) switchEntry (keep);
+        if (! problems.isEmpty()) { status.setText (problems.joinIntoString ("  |  "), dontSendNotification); if (jobs.empty()) return; }
+        st.closeWindow();
+        if (toQueue) for (auto& j : jobs) runP.enqueue (j);
+        else runP.begin (jobs);
+    }
     void onStateChanged()
     {
         if (lastType != st.type || lastPlugin != st.pluginPath + "|" + st.pluginName) { controls.rebuild(); lastType = st.type; lastPlugin = st.pluginPath + "|" + st.pluginName; }
@@ -1215,7 +1382,7 @@ private:
         j.npy = render.npy.getToggleState();
         j.realtime = render.realtime.getToggleState();
         j.context = render.context.getText().trim();
-        j.adaptive = render.adaptive.getToggleState(); j.longTails = render.longTails.getToggleState();
+        j.adaptive = render.adaptive.getToggleState(); j.longTails = render.longTails.getToggleState(); j.withSat = render.withSat.getToggleState();
         j.stems = render.stems.getText().trim();
         if (j.stems.isNotEmpty() && ! File (j.stems).isDirectory()) { err = "The stems folder doesn't exist."; return j; }
         j.rates.clear();
@@ -1234,8 +1401,10 @@ private:
     }
     double takeSeconds (int type)
     {
-        if (secs[type] <= 0) { const auto b = cap::makeBattery (type, 48000, 1, {}); secs[type] = (double) b.x.size() / 48000; }
-        return secs[type];
+        cap::BatteryOpts o; o.withSat = render.withSat.getToggleState() && type == cap::compression; o.longTails = render.longTails.getToggleState();
+        const int key = type * 4 + (o.withSat ? 1 : 0) + (o.longTails ? 2 : 0);
+        if (secsByKey.count (key) == 0) { const auto b = cap::makeBattery (type, 48000, 1, {}, o); secsByKey[key] = (double) b.x.size() / 48000; }
+        return secsByKey[key];
     }
     void updateEstimate()
     {
@@ -1254,6 +1423,11 @@ private:
         String err; auto j = buildJob (err);
         if (err.isNotEmpty()) return err;
         String s = st.host.desc.name + ", " + cap::typeName (j.type) + " capture.\n";
+        if (st.chosen.size() > 1)
+        {
+            StringArray n; for (auto& e : st.chosen) n.add (e.desc.name + (e.mapped() || &e == &st.chosen[(size_t) st.current] ? String() : String (" (auto-matched)")));
+            s << "Batch of " << (int) st.chosen.size() << " plug-ins, same type and render settings: " << n.joinIntoString (",  ") << "\n";
+        }
         StringArray varied, held;
         for (auto& r : j.roles) (r.values.size() > 1 ? varied : held).add (r.paramName + (r.values.size() > 1 ? " (" + String ((int) r.values.size()) + ")" : String()));
         s << "Stepping: " << (varied.isEmpty() ? String ("nothing (one take at the current settings)") : varied.joinIntoString (", ")) << "\n";
@@ -1327,7 +1501,7 @@ private:
         render.npy.setToggleState (pending.npy, dontSendNotification);
         render.realtime.setToggleState (pending.realtime, dontSendNotification);
         render.context.setText (pending.context);
-        render.adaptive.setToggleState (pending.adaptive, dontSendNotification); render.longTails.setToggleState (pending.longTails, dontSendNotification);
+        render.adaptive.setToggleState (pending.adaptive, dontSendNotification); render.longTails.setToggleState (pending.longTails, dontSendNotification); render.withSat.setToggleState (pending.withSat, dontSendNotification);
         render.stems.setText (pending.stems);
         StringArray rs; for (auto x : pending.rates) rs.add (String ((int) x));
         render.rates.setText (rs.joinIntoString (", "));
@@ -1349,7 +1523,7 @@ private:
     Label status;
     int page = 0, lastType = -1;
     String lastPlugin;
-    double secs[4] {};
+    std::map<int, double> secsByKey;
     cap::Job pending;
     std::unique_ptr<FileChooser> chooser;
 };

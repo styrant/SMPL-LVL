@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.7.0";
+static constexpr const char* kToolVersion = "0.8.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -142,7 +142,7 @@ struct Job
     std::vector<double> rates { 48000.0 };
     String stems, out;
     bool sweeps = true, realtime = false, npy = false;
-    bool adaptive = false, longTails = false;   // probe thresholds first / 12 s release tails (opto, slow levellers)
+    bool adaptive = false, longTails = false, withSat = true;   // withSat: compression captures also measure distortion / tone   // probe thresholds first / 12 s release tails (opto, slow levellers)
     String context;   // free text from the user: what the plug-in is, how it's set, what to look for
     double settleSec = 2.0;
 
@@ -174,7 +174,7 @@ struct Job
         o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
         o->setProperty ("settleSec", settleSec);
         if (context.isNotEmpty()) o->setProperty ("context", context);
-        o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails);
+        o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails); o->setProperty ("withSat", withSat);
         return var (o);
     }
 
@@ -205,7 +205,7 @@ struct Job
         j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"];
         if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
         j.context = v["context"].toString();
-        j.adaptive = (bool) v["adaptive"]; j.longTails = (bool) v["longTails"];
+        j.adaptive = (bool) v["adaptive"]; j.longTails = (bool) v["longTails"]; if (v.hasProperty ("withSat")) j.withSat = (bool) v["withSat"];
         return j;
     }
 };
@@ -919,7 +919,7 @@ static std::vector<std::pair<String, std::vector<float>>> loadStems (const Strin
 
 struct BatteryOpts
 {
-    bool longTails = false;
+    bool longTails = false, withSat = false;
     std::vector<double> knees;   // from the adaptive probe: fine steps are added around these levels
 };
 
@@ -953,6 +953,15 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.silence (0.5); s.crestSet (-18, 2.0);
         // burst timing grid: on 10 / 50 / 200 ms x off 20 / 150 / 500 ms
         for (double on : { 0.01, 0.05, 0.2 }) for (double off : { 0.02, 0.15, 0.5 }) { s.silence (0.3); s.bursts (-12, on, off, 2.0); }
+        if (opt.withSat)   // the plug-in's colour in the same run: harmonics by frequency and level, response by level, IMD
+        {
+            s.silence (0.5);
+            for (double f : { 100.0, 300.0, 3000.0 }) for (double L : { -24.0, -12.0, -6.0, 0.0 }) s.tone (f, L, 0.4);
+            for (double f : { 7000.0, 11000.0 }) if (f * 1.05 < sr / 2) s.tone (f, -6.0, 0.4, "tone_high");
+            s.silence (0.3);
+            for (double L : { -24.0, -6.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (0.3); }
+            for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
+        }
     }
     else if (type == saturation)
     {
@@ -1546,7 +1555,7 @@ static int runJob (Job job)
         }
 
         // ---- adaptive probe: find thresholds (gates, knees) and how long release takes, then refine the test signal
-        BatteryOpts bopt; bopt.longTails = job.longTails;
+        BatteryOpts bopt; bopt.longTails = job.longTails; bopt.withSat = job.withSat && job.type == compression;
         var probeInfo;
         if (job.adaptive && job.stimulusFrom.isEmpty() && (job.type == compression || job.type == other || job.type == deesser))
         {
