@@ -1,5 +1,7 @@
 # smpl-capture
 
+See GUIDE.md for step-by-step workflows (median 1176 / LA-2A, saturation and de-esser models, checking a tonal target).
+
 Plays test signals through a VST3 plug-in while stepping through the parameters you choose, renders offline, and writes sample-aligned FLAC plus measurements. It's built for making training data and for profiling dynamics and saturation.
 
 ## Running it
@@ -40,6 +42,20 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
        - frequency response,
        - null and loudness on real material.
 
+**More capture types:**
+- **Target:** brown, pink and white noise, 16 s each, plus your vocals. It measures the shape a smart EQ steers sound toward once it has settled.
+- **De-esser:** sibilance-like noise at 3–10 kHz, steady and in bursts at three levels, plus tones and a sweep it should leave alone. The cut is measured per band.
+
+**Render options:**
+- **Adaptive:** a short probe first finds the plug-in's thresholds and how long its release takes. The tool then adds 0.5 dB steps around each threshold, and switches to long tails if the release is slow.
+- **Long release tests:** release tails of 12 s instead of 4 s, plus slow level ramps. Use it for opto compressors and levellers.
+
+**Batch queue (Run page):** set up a plug-in and click *Add to batch queue* instead of Start; repeat for the next one, then click *Run queue*. The queue is saved, so it survives a restart.
+
+**Program gain:** every take records its average gain on your vocals (or on pink noise if there are none). That gives a common scale for lining up plug-ins whose knobs are labelled differently.
+
+**Step 7, Consensus:** combine Target captures of several smart EQs into a median target, and optionally see how far a candidate lands from it. It writes `consensus_target.json` and an HTML report.
+
 **Export analysis pack (step 5):** once a capture finishes, this makes a small zip to send for analysis. It holds the settings, measurements, the 1 ms gain envelopes, the test signal and any compare results. That's typically about 10% of the full folder; for example, 153 MB becomes 15 MB. Tick *include take audio* for the full set.
 
 **Worst moments (Compare report):** the 10 places where the two plug-ins differ most, each with a plot of reference vs candidate gain around it.
@@ -51,6 +67,8 @@ smpl-capture --job job.json [out]   re-run a saved setup
 smpl-capture --list "Plugin.vst3"   print the plug-in's parameters
 smpl-capture --compare <reference> <candidate> [out]   compare two captures (takes paired in order)
 smpl-capture --pack <capture folder> [--full]          make an analysis pack zip
+smpl-capture --batch job1.json job2.json ...           run several saved setups in a row
+smpl-capture --consensus <out> <capture>... [--candidate <capture>]   consensus target from Target captures
 ```
 
 The steps in more detail:

@@ -294,9 +294,9 @@ public:
         g.fillRoundedRectangle (r, 10);
         g.setColour (selected ? col::acc : col::edge); g.drawRoundedRectangle (r, 10, selected ? 2.0f : 1.0f);
         g.setColour (col::ink); g.setFont (font (17, true));
-        g.drawText (title, r.reduced (18, 0).withHeight (46).withY (r.getY() + 10), Justification::centredLeft);
-        g.setColour (col::dim); g.setFont (font (13));
-        g.drawFittedText (desc, r.reduced (18, 0).withTrimmedTop (54).withTrimmedBottom (8).toNearestInt(), Justification::topLeft, 3, 1.0f);
+        g.drawText (title, r.reduced (18, 0).withHeight (30).withY (r.getY() + 8), Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (font (12.5f));
+        g.drawFittedText (desc, r.reduced (18, 0).withTrimmedTop (38).withTrimmedBottom (6).toNearestInt(), Justification::topLeft, 3, 1.0f);
     }
     void mouseEnter (const MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const MouseEvent&) override { hover = false; repaint(); }
@@ -314,26 +314,29 @@ public:
         styleLabel (title, 20, col::ink, true); title.setText ("What are you capturing?", dontSendNotification);
         styleLabel (sub, 13, col::dim); sub.setText ("This picks the test signals and which controls you'll be asked about.", dontSendNotification);
         addAndMakeVisible (title); addAndMakeVisible (sub);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 5; ++i)
         {
             addAndMakeVisible (cards[i]);
-            cards[i].onClick = [this, i] { st.type = i + 1; for (int k = 0; k < 3; ++k) { cards[k].selected = k == i; cards[k].repaint(); } if (st.changed) st.changed(); };
+            cards[i].onClick = [this, i] { st.type = i + 1; for (int k = 0; k < 5; ++k) { cards[k].selected = k == i; cards[k].repaint(); } if (st.changed) st.changed(); };
         }
     }
-    void select (int type) { for (int k = 0; k < 3; ++k) { cards[k].selected = k == type - 1; cards[k].repaint(); } }
+    void select (int type) { for (int k = 0; k < 5; ++k) { cards[k].selected = k == type - 1; cards[k].repaint(); } }
     void resized() override
     {
         auto r = getLocalBounds();
         title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (16);
-        for (auto& c : cards) { c.setBounds (r.removeFromTop (110)); r.removeFromTop (12); }
+        const int ch = jmin (110, (r.getHeight() - 4 * 10) / 5);
+        for (auto& c : cards) { c.setBounds (r.removeFromTop (ch)); r.removeFromTop (10); }
     }
 private:
     State& st;
     Label title, sub;
-    TypeCard cards[3] {
+    TypeCard cards[5] {
         { "1   Compression / dynamics", "Static curve (output against input level), attack and release from level steps, the detector at 100 Hz and 5 kHz, program-dependent release from noise bursts, transients." },
         { "2   Saturation / tone", "Harmonics 2-10, THD and even/odd balance at four frequencies and seven levels, aliasing from high tones, frequency response by level, two-tone intermodulation, tone shift on noise." },
-        { "3   Other", "EQ, filters or anything else: level staircase, tones, sweeps at two levels, pink noise, a level step, a two-tone test and transients." } };
+        { "3   Other", "EQ, filters or anything else: level staircase, tones, sweeps at two levels, pink noise, a level step, a two-tone test and transients." },
+        { "4   Target (smart / matching EQ)", "Long brown, pink and white noise (16 s each) plus your vocals: where the plug-in steers each one after it settles is its tonal target. Use several plug-ins and the Consensus step." },
+        { "5   De-esser", "Sibilance-like noise at 3, 4.5, 6, 8 and 10 kHz (steady and bursts, three levels), tones and a sweep it should leave alone, cut measured per band. Add vocals with real 's' sounds." } };
 };
 
 // ======================================================================= step 3: controls
@@ -505,6 +508,8 @@ public:
         sweeps.setToggleState (true, dontSendNotification);
         npy.setButtonText ("Also write float32 .npy audio");
         realtime.setButtonText ("Render in real-time mode (for plug-ins that behave differently offline)");
+        adaptive.setButtonText ("Adaptive: probe for thresholds first and add fine steps around them (gates, knees)");
+        longTails.setButtonText ("Long release tests, 12 s (opto compressors, slow levellers)");
         styleLabel (lContext, 13, col::dim); lContext.setText ("Context", dontSendNotification);
         context.setMultiLine (true, true); context.setReturnKeyStartsNewLine (true); context.setFont (font (13.5f));
         context.setTextToShowWhenEmpty ("Optional: anything useful about this plug-in or capture. What it does, how its controls behave, "
@@ -512,7 +517,7 @@ public:
         browseStems.onClick = [this] { pickFolder (stems); };
         browseOut.onClick = [this] { pickFolder (out); outEdited = true; };
         for (Component* c : std::initializer_list<Component*> { &title, &lStrategy, &strategy, &lRandom, &randomN, &estimate, &sweeps, &lStems, &stems, &browseStems,
-                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &saveJob, &loadJob, &lContext, &context })
+                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &adaptive, &longTails, &saveJob, &loadJob, &lContext, &context })
             addAndMakeVisible (c);
     }
     void resized() override
@@ -528,7 +533,9 @@ public:
         { auto x = row (lOut); browseOut.setBounds (x.removeFromRight (100)); x.removeFromRight (8); out.setBounds (x); }
         npy.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         realtime.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
-        r.removeFromTop (10);
+        adaptive.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        longTails.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        r.removeFromTop (8);
         { auto x = r.removeFromTop (jmax (60, r.getHeight() - 52)); lContext.setBounds (x.removeFromLeft (120).withHeight (30)); context.setBounds (x); }
         auto b = r.removeFromBottom (32);
         loadJob.setBounds (b.removeFromRight (150)); b.removeFromRight (8); saveJob.setBounds (b.removeFromRight (150));
@@ -548,6 +555,7 @@ public:
     TextButton browseStems { "Browse..." }, browseOut { "Browse..." }, saveJob { "Save setup..." }, loadJob { "Load setup..." };
     Label lContext;
     TextEditor context;
+    ToggleButton adaptive, longTails;
     ToggleButton sweeps, npy, realtime;
     bool outEdited = false;
     std::function<void()> onChange;
@@ -566,10 +574,25 @@ private:
 class RenderThread final : public Thread
 {
 public:
-    RenderThread (cap::Job j) : Thread ("smpl-capture render"), job (std::move (j)) {}
-    void run() override { result = cap::runJob (job); }
-    cap::Job job;
-    std::atomic<int> result { -1 };
+    RenderThread (std::vector<cap::Job> j) : Thread ("smpl-capture render"), jobs (std::move (j)) {}
+    void run() override
+    {
+        int failed = 0;
+        for (size_t i = 0; i < jobs.size(); ++i)
+        {
+            if (cap::gCancel.load()) { result = 2; return; }
+            if (jobs.size() > 1) cap::say ("\n=== Capture " + String ((int) i + 1) + " of " + String ((int) jobs.size()) + ": " + File (jobs[i].out).getFileName() + " ===");
+            File (jobs[i].out).createDirectory();
+            File (jobs[i].out).getChildFile ("job.json").replaceWithText (JSON::toString (jobs[i].toVar()));
+            const int r = cap::runJob (jobs[i]);
+            if (r == 2) { result = 2; return; }
+            if (r != 0) ++failed;
+            done = (int) i + 1;
+        }
+        result = failed == 0 ? 0 : 1;
+    }
+    std::vector<cap::Job> jobs;
+    std::atomic<int> result { -1 }, done { 0 };
 };
 
 class RunPage final : public Component, private Timer
@@ -595,7 +618,13 @@ public:
             if (z == File()) append ("Couldn't make the pack: " + err);
             else { append ("Analysis pack: " + z.getFullPathName() + "  (" + File::descriptionOfSizeInBytes (z.getSize()) + ")"); z.revealToUser(); }
         };
-        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder, &pack, &packAudio }) addAndMakeVisible (c);
+        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder, &pack, &packAudio,
+                                                                &addQueue, &runQueue, &clearQueue, &queueInfo }) addAndMakeVisible (c);
+        styleLabel (queueInfo, 12, col::dim);
+        addQueue.setTooltip ("Save this setup to the batch queue instead of running it now (set up the next plug-in, add it, and so on)");
+        runQueue.onClick = [this] { if (! queue.empty()) { auto q = queue; queue.clear(); saveQueue(); showQueue(); begin (q); } };
+        clearQueue.onClick = [this] { queue.clear(); saveQueue(); showQueue(); };
+        loadQueue(); showQueue();
     }
     ~RunPage() override { stopRender(); }
 
@@ -610,21 +639,25 @@ public:
         r.removeFromTop (10);
         bar.setBounds (r.removeFromTop (20)); r.removeFromTop (10);
         { auto p = r.removeFromBottom (32); pack.setBounds (p.removeFromLeft (190)); p.removeFromLeft (10); packAudio.setBounds (p.removeFromLeft (200)); r.removeFromBottom (8); }
+        { auto q = r.removeFromBottom (30); addQueue.setBounds (q.removeFromLeft (150)); q.removeFromLeft (8); runQueue.setBounds (q.removeFromLeft (130)); q.removeFromLeft (8);
+          clearQueue.setBounds (q.removeFromLeft (100)); q.removeFromLeft (10); queueInfo.setBounds (q); r.removeFromBottom (8); }
         log.setBounds (r);
     }
 
-    void begin (cap::Job job)
+    void begin (cap::Job job) { begin (std::vector<cap::Job> { job }); }
+    void begin (std::vector<cap::Job> jobs)
     {
         if (thread != nullptr && thread->isThreadRunning()) return;
+        if (jobs.empty()) return;
         log.clear(); progress = 0; cap::gCancel = false;
+        const auto& job = jobs.back();
         lastOut = job.out;
         if (job.rates.size() > 1) lastOut = File (job.out).getChildFile ("sr" + String ((int) job.rates[0])).getFullPathName();
-        File (job.out).createDirectory();
-        File (job.out).getChildFile ("job.json").replaceWithText (JSON::toString (job.toVar()));
+        batch = jobs.size() > 1;
         SafePointer<RunPage> self (this);
         cap::gLog = [self] (const String& s) { MessageManager::callAsync ([self, s] { if (self != nullptr) self->append (s); }); };
         cap::gProgress = [this] (double p) { progress = p; };
-        thread = std::make_unique<RenderThread> (job);
+        thread = std::make_unique<RenderThread> (jobs);
         thread->startThread();
         start.setEnabled (false); cancel.setEnabled (true); openReport.setEnabled (false); openFolder.setEnabled (false);
         if (onBusy) onBusy (true);
@@ -640,7 +673,17 @@ public:
     bool busy() const { return thread != nullptr && thread->isThreadRunning(); }
 
     Label summary;
-    TextButton start { "Start capture" };
+    TextButton start { "Start capture" }, addQueue { "Add to batch queue" }, runQueue { "Run queue" }, clearQueue { "Clear queue" };
+    // the batch queue: set up several plug-ins, then run them all unattended
+    void enqueue (cap::Job j)
+    {
+        File o (j.out);   // every capture gets its own folder
+        auto taken = [&] (const File& f) { return f.exists() || std::any_of (queue.begin(), queue.end(), [&] (auto& q) { return File (q.out) == f; }); };
+        for (int k = 2; taken (o); ++k) o = File (j.out + " (" + String (k) + ")");
+        j.out = o.getFullPathName();
+        queue.push_back (j); saveQueue(); showQueue();
+        append ("Queued: " + o.getFileName());
+    }
     std::function<void (bool)> onBusy;
 private:
     void append (const String& s) { log.moveCaretToEnd(); log.insertTextAtCaret (s + "\n"); }
@@ -657,8 +700,10 @@ private:
             start.setEnabled (true); cancel.setEnabled (false);
             openReport.setEnabled (reportFile().existsAsFile()); openFolder.setEnabled (File (lastOut).isDirectory());
             pack.setEnabled (File (lastOut).getChildFile ("manifest.json").existsAsFile());
+            showQueue();
+            if (batch) append ("Batch done: " + String (thread->done.load()) + " capture(s). Each folder has its own report and Export analysis pack (pick it in Compare or use --pack).");
             if (onBusy) onBusy (false);
-            if (res == 0 && reportFile().existsAsFile()) reportFile().startAsProcess();
+            if (res == 0 && ! batch && reportFile().existsAsFile()) reportFile().startAsProcess();
         }
     }
     State& st;
@@ -670,6 +715,27 @@ private:
     TextEditor log;
     std::unique_ptr<RenderThread> thread;
     String lastOut;
+    bool batch = false;
+    std::vector<cap::Job> queue;
+    Label queueInfo;
+    static File queueFile() { return File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("SMPL Captures").getChildFile ("queue.json"); }
+    void saveQueue()
+    {
+        Array<var> a; for (auto& j : queue) a.add (j.toVar());
+        queueFile().getParentDirectory().createDirectory();
+        queueFile().replaceWithText (JSON::toString (var (a)));
+    }
+    void loadQueue()
+    {
+        queue.clear();
+        if (auto* a = JSON::parse (queueFile()).getArray()) for (auto& v : *a) queue.push_back (cap::Job::fromVar (v));
+    }
+    void showQueue()
+    {
+        StringArray n; for (auto& j : queue) n.add (File (j.out).getFileName());
+        queueInfo.setText (queue.empty() ? String ("Batch queue empty") : "Queue (" + String ((int) queue.size()) + "): " + n.joinIntoString (",  "), dontSendNotification);
+        runQueue.setEnabled (! queue.empty() && ! busy()); clearQueue.setEnabled (! queue.empty());
+    }
 };
 
 // ======================================================================= step 6: compare
@@ -955,6 +1021,84 @@ private:
     File outDir;
 };
 
+// ======================================================================= step 7: consensus target
+class ConsensusPage final : public Component
+{
+public:
+    ConsensusPage()
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Consensus target", dontSendNotification);
+        styleLabel (sub, 13, col::dim); sub.setJustificationType (Justification::topLeft);
+        sub.setText ("Add the Target captures of several smart / matching EQs. You get each one's landing curve, how strongly it imposes it, "
+                     "and the median across them. Optionally add a candidate (e.g. SMPL VOX's shaper) to see how far it lands from the consensus.", dontSendNotification);
+        for (auto* l : { &lRefs, &lCand }) styleLabel (*l, 13, col::dim);
+        lRefs.setText ("Captures", dontSendNotification); lCand.setText ("Candidate", dontSendNotification);
+        refs.setMultiLine (true); refs.setReturnKeyStartsNewLine (true); refs.setFont (font (12.5f));
+        refs.setTextToShowWhenEmpty ("one capture folder per line (or use Add...)", col::dim);
+        centre (cand); cand.setTextToShowWhenEmpty ("optional: a capture folder of the plug-in you're checking", col::dim);
+        log.setMultiLine (true); log.setReadOnly (true); log.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 12.5f, Font::plain)));
+        add.onClick = [this] { pick (true); };
+        browseCand.onClick = [this] { pick (false); };
+        go.setColour (TextButton::buttonColourId, col::acc); go.setColour (TextButton::textColourOffId, col::onAcc);
+        go.onClick = [this] { run(); };
+        openReport.setEnabled (false);
+        openReport.onClick = [this] { outDir.getChildFile ("consensus_target.html").startAsProcess(); };
+        for (Component* c : std::initializer_list<Component*> { &title, &sub, &lRefs, &refs, &add, &lCand, &cand, &browseCand, &go, &openReport, &log }) addAndMakeVisible (c);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (40)); r.removeFromTop (8);
+        { auto x = r.removeFromTop (130); auto lc = x.removeFromLeft (100); lRefs.setBounds (lc.removeFromTop (24)); add.setBounds (lc.removeFromTop (30).reduced (0, 2).withWidth (90)); refs.setBounds (x); }
+        r.removeFromTop (8);
+        { auto x = r.removeFromTop (30); lCand.setBounds (x.removeFromLeft (100)); browseCand.setBounds (x.removeFromRight (100)); x.removeFromRight (8); cand.setBounds (x); }
+        r.removeFromTop (10);
+        { auto b = r.removeFromTop (36); go.setBounds (b.removeFromLeft (180)); b.removeFromLeft (8); openReport.setBounds (b.removeFromLeft (140)); }
+        r.removeFromTop (10);
+        log.setBounds (r);
+    }
+private:
+    void pick (bool many)
+    {
+        chooser = std::make_unique<FileChooser> ("Choose capture folder(s)", File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("SMPL Captures"));
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories | (many ? FileBrowserComponent::canSelectMultipleItems : 0),
+                              [this, many] (const FileChooser& fc)
+                              {
+                                  for (auto& f : fc.getResults())
+                                      if (many) refs.setText ((refs.getText().trim() + "\n" + f.getFullPathName()).trim());
+                                      else cand.setText (f.getFullPathName());
+                              });
+    }
+    void run()
+    {
+        log.clear(); openReport.setEnabled (false);
+        std::vector<cap::Capture> R;
+        StringArray lines; lines.addLines (refs.getText());
+        for (auto l : lines)
+        {
+            l = cap::unquote (l);
+            if (l.isEmpty()) continue;
+            cap::Capture c;
+            if (! c.load (File (l))) { log.insertTextAtCaret (c.error + "\n"); continue; }
+            R.push_back (c);
+        }
+        if (R.empty()) { log.insertTextAtCaret ("Add at least one Target capture.\n"); return; }
+        cap::Capture C; const bool hasC = cand.getText().trim().isNotEmpty() && C.load (File (cap::unquote (cand.getText())));
+        outDir = R.front().dir.getSiblingFile ("Consensus target " + Time::getCurrentTime().formatted ("%Y%m%d_%H%M"));
+        String err;
+        const auto s = cap::consensusTarget (R, hasC ? &C : nullptr, outDir, err);
+        if (err.isNotEmpty()) { log.insertTextAtCaret ("Can't: " + err + "\n"); return; }
+        log.insertTextAtCaret (s + "\nSaved " + outDir.getChildFile ("consensus_target.json").getFullPathName() + "\n");
+        openReport.setEnabled (true);
+        outDir.getChildFile ("consensus_target.html").startAsProcess();
+    }
+    Label title, sub, lRefs, lCand;
+    TextEditor refs, cand, log;
+    TextButton add { "Add..." }, browseCand { "Browse..." }, go { "Build consensus" }, openReport { "Open report" };
+    std::unique_ptr<FileChooser> chooser;
+    File outDir;
+};
+
 // ======================================================================= main window
 class Main final : public Component
 {
@@ -963,8 +1107,8 @@ public:
     {
         st.changed = [this] { onStateChanged(); };
         st.windowClosed = [this] { controls.refreshLabels(); updateEstimate(); };
-        static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run", "6   Compare" };
-        for (int i = 0; i < 6; ++i)
+        static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run", "6   Compare", "7   Consensus" };
+        for (int i = 0; i < 7; ++i)
         {
             steps[i].setButtonText (names[i]);
             steps[i].setClickingTogglesState (false);
@@ -976,13 +1120,14 @@ public:
         addAndMakeVisible (back); addAndMakeVisible (next);
         styleLabel (status, 12, col::warn);
         addAndMakeVisible (status);
-        pages = { &plugin, &type, &controls, &render, &runP, &compare };
+        pages = { &plugin, &type, &controls, &render, &runP, &compare, &consensus };
         for (auto* p : pages) addChildComponent (p);
         controls.onChange = [this] { updateEstimate(); };
         render.onChange = [this] { updateEstimate(); };
         render.saveJob.onClick = [this] { saveJob(); };
         render.loadJob.onClick = [this] { loadJob(); };
         runP.start.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } st.closeWindow(); runP.begin (j); };
+        runP.addQueue.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } runP.enqueue (j); };
         runP.onBusy = [this] (bool b) { for (auto& s : steps) s.setEnabled (! b); back.setEnabled (! b && page > 0); };
         setSize (980, 680);
         show (0);
@@ -1021,13 +1166,13 @@ public:
 private:
     void show (int i)
     {
-        i = jlimit (0, 5, i);
-        if (i == 5) { status.setText ({}, dontSendNotification); page = 5; for (int k = 0; k < 6; ++k) { pages[(size_t) k]->setVisible (k == 5); steps[k].setToggleState (k == 5, dontSendNotification); } back.setEnabled (false); next.setVisible (false); return; }
+        i = jlimit (0, 6, i);
+        if (i >= 5) { status.setText ({}, dontSendNotification); page = i; for (int k = 0; k < 7; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); } back.setEnabled (false); next.setVisible (false); return; }
         if (i > 0 && ! st.loaded()) { status.setText ("Choose a plug-in first.", dontSendNotification); i = 0; }
         else if (i > 1 && st.type == 0) { status.setText ("Choose what you're capturing.", dontSendNotification); i = 1; }
         else status.setText ({}, dontSendNotification);
         page = i;
-        for (int k = 0; k < 6; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); }
+        for (int k = 0; k < 7; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); }
         back.setEnabled (i > 0 && ! runP.busy()); next.setVisible (i < 4);
         if (i == 4) runP.summary.setText (describe(), dontSendNotification);
         updateEstimate();
@@ -1070,6 +1215,7 @@ private:
         j.npy = render.npy.getToggleState();
         j.realtime = render.realtime.getToggleState();
         j.context = render.context.getText().trim();
+        j.adaptive = render.adaptive.getToggleState(); j.longTails = render.longTails.getToggleState();
         j.stems = render.stems.getText().trim();
         if (j.stems.isNotEmpty() && ! File (j.stems).isDirectory()) { err = "The stems folder doesn't exist."; return j; }
         j.rates.clear();
@@ -1181,6 +1327,7 @@ private:
         render.npy.setToggleState (pending.npy, dontSendNotification);
         render.realtime.setToggleState (pending.realtime, dontSendNotification);
         render.context.setText (pending.context);
+        render.adaptive.setToggleState (pending.adaptive, dontSendNotification); render.longTails.setToggleState (pending.longTails, dontSendNotification);
         render.stems.setText (pending.stems);
         StringArray rs; for (auto x : pending.rates) rs.add (String ((int) x));
         render.rates.setText (rs.joinIntoString (", "));
@@ -1196,8 +1343,9 @@ private:
     RenderPage render { st };
     RunPage runP { st };
     ComparePage compare;
+    ConsensusPage consensus;
     std::vector<Component*> pages;
-    TextButton steps[6], back { "Back" }, next { "Next" };
+    TextButton steps[7], back { "Back" }, next { "Next" };
     Label status;
     int page = 0, lastType = -1;
     String lastPlugin;
@@ -1262,6 +1410,31 @@ public:
             String err; const auto z = cap::writeAnalysisPack (File (cap::unquote (args[pi + 1])), args.contains ("--full"), err);
             cap::say (z == File() ? "Couldn't make the pack: " + err : z.getFullPathName() + "  (" + File::descriptionOfSizeInBytes (z.getSize()) + ")");
             setApplicationReturnValue (z == File() ? 1 : 0); quit(); return;
+        }
+        if (const int ci = args.indexOf ("--consensus"); ci >= 0 && ci + 2 < args.size())   // --consensus <out> <capture>... [--candidate <capture>]
+        {
+            std::vector<cap::Capture> R; cap::Capture C; bool hasC = false; int rc = 0;
+            for (int k = ci + 2; k < args.size(); ++k)
+            {
+                if (args[k] == "--candidate" && k + 1 < args.size()) { hasC = C.load (File (cap::unquote (args[++k]))); continue; }
+                cap::Capture c; if (c.load (File (cap::unquote (args[k])))) R.push_back (c); else cap::say (c.error);
+            }
+            String err; const auto s = cap::consensusTarget (R, hasC ? &C : nullptr, File (cap::unquote (args[ci + 1])), err);
+            if (err.isNotEmpty()) { cap::say ("Can't: " + err); rc = 1; } else cap::say (s);
+            setApplicationReturnValue (rc); quit(); return;
+        }
+        if (const int bi = args.indexOf ("--batch"); bi >= 0 && bi + 1 < args.size())   // --batch job1.json job2.json ...  (or one file holding an array)
+        {
+            std::vector<cap::Job> jobs;
+            for (int k = bi + 1; k < args.size() && ! args[k].startsWith ("--"); ++k)
+            {
+                const auto v = JSON::parse (File (cap::unquote (args[k])));
+                if (auto* a = v.getArray()) for (auto& x : *a) jobs.push_back (cap::Job::fromVar (x));
+                else if (v.isObject()) jobs.push_back (cap::Job::fromVar (v));
+            }
+            int failed = 0;
+            for (size_t k = 0; k < jobs.size(); ++k) { cap::say ("=== Capture " + String ((int) k + 1) + " of " + String ((int) jobs.size()) + " ==="); if (cap::runJob (jobs[k]) != 0) ++failed; }
+            setApplicationReturnValue (failed ? 1 : 0); quit(); return;
         }
         if (args.contains ("--job") || args.contains ("--list"))
         {

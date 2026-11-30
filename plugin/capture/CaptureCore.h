@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.6.0";
+static constexpr const char* kToolVersion = "0.7.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -62,8 +62,9 @@ static double pdb (double pow) { return 10.0 * std::log10 (std::max (pow, 1e-24)
 static var num (double v, int places = 3) { if (! std::isfinite (v)) return {}; const double m = std::pow (10.0, places); return std::round (v * m) / m; }
 
 // ======================================================================= capture types and parameter roles
-enum Type { compression = 1, saturation = 2, other = 3 };
-static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : "other"; }
+enum Type { compression = 1, saturation = 2, other = 3, target = 4, deesser = 5 };
+static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : t == target ? "target" : t == deesser ? "deesser" : "other"; }
+static int typeFromName (const String& n) { return n == "compression" ? compression : n == "saturation" ? saturation : n == "target" ? target : n == "deesser" ? deesser : other; }
 
 enum class Policy { grid, allChoices, fixed };
 struct RoleDef { String key, label, hint; Policy policy; int n; bool sweep; };
@@ -96,6 +97,22 @@ static std::vector<RoleDef> rolesFor (int type)
             { "output",   "OUTPUT / TRIM",              "held fixed",                                   Policy::fixed, 0, false },
             { "autoGain", "AUTO GAIN",                  "",                                             Policy::fixed, 0, false },
         };
+    if (type == target)
+        return {
+            { "amount",  "AMOUNT / INTENSITY / STRENGTH", "how hard it pushes toward its target",       Policy::grid, 3, false },
+            { "profile", "PROFILE / MODE / TARGET",       "e.g. vocal / balanced / bright",              Policy::allChoices, 0, false },
+            { "speed",   "SPEED / RESPONSE",              "held fixed",                                  Policy::fixed, 0, false },
+            { "control2","CONTROL 2",                     "",                                            Policy::grid, 3, false },
+        };
+    if (type == deesser)
+        return {
+            { "threshold", "THRESHOLD / SENSITIVITY", "where it starts working",                      Policy::grid, 5, false },
+            { "amount",    "AMOUNT / RANGE / REDUCTION", "how much it can cut",                       Policy::grid, 4, false },
+            { "frequency", "FREQUENCY / FOCUS",       "the sibilance band",                           Policy::grid, 3, false },
+            { "mode",      "MODE (split / wide)",     "split-band or whole-signal",                   Policy::allChoices, 0, false },
+            { "smart",     "AUTO / SMART",            "",                                             Policy::allChoices, 0, false },
+            { "listen",    "LISTEN / AUDITION",       "held off",                                     Policy::fixed, 0, false },
+        };
     return {
         { "main",     "MAIN CONTROL", "the control that matters most", Policy::grid, 5, true },
         { "control2", "CONTROL 2",    "",                              Policy::grid, 4, false },
@@ -125,6 +142,7 @@ struct Job
     std::vector<double> rates { 48000.0 };
     String stems, out;
     bool sweeps = true, realtime = false, npy = false;
+    bool adaptive = false, longTails = false;   // probe thresholds first / 12 s release tails (opto, slow levellers)
     String context;   // free text from the user: what the plug-in is, how it's set, what to look for
     double settleSec = 2.0;
 
@@ -156,6 +174,7 @@ struct Job
         o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
         o->setProperty ("settleSec", settleSec);
         if (context.isNotEmpty()) o->setProperty ("context", context);
+        o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails);
         return var (o);
     }
 
@@ -168,7 +187,7 @@ struct Job
         j.pluginState = v["pluginState"].toString();
         j.stimulusFrom = v["stimulusFrom"].toString();
         const auto t = v["type"].toString();
-        j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
+        j.type = typeFromName (t);
         if (auto* rs = v["roles"].getArray())
             for (auto& r : *rs)
             {
@@ -186,6 +205,7 @@ struct Job
         j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"];
         if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
         j.context = v["context"].toString();
+        j.adaptive = (bool) v["adaptive"]; j.longTails = (bool) v["longTails"];
         return j;
     }
 };
@@ -720,6 +740,72 @@ struct Stim
         for (auto& y : v) y = (float) (y * g);
         return v;
     }
+    // 0 brown, 1 pink, 2 white
+    std::vector<float> coloured (int colour, int64 n)
+    {
+        if (colour == 1) return pink (n);
+        std::vector<float> v ((size_t) n);
+        double b = 0, e = 0, hp = 0, prev = 0;
+        for (auto& y : v)
+        {
+            const double w = rng.nextDouble() * 2 - 1;
+            if (colour == 2) y = (float) w;
+            else { b = 0.998 * b + w * 0.05; hp = 0.9995 * (hp + b - prev); prev = b; y = (float) hp; }   // brown, DC removed
+            e += (double) y * y;
+        }
+        const double g = 1.0 / std::sqrt (e / (double) n + 1e-20);
+        for (auto& y : v) y = (float) (y * g);
+        return v;
+    }
+    // long noise; the analysis window is the settled second half (adaptive plug-ins need time)
+    void noiseLevel (int colour, double L, double sec, const String& kind, const String& variant)
+    {
+        const auto s0 = now(), len = smp (sec), fade = smp (0.02);
+        auto v = coloured (colour, len);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double w = i < fade ? (double) i / fade : i > len - fade ? (double) (len - i) / fade : 1.0;
+            x.push_back ((float) (w * v[(size_t) i] * std::pow (10.0, L / 20)));
+        }
+        auto& g = addSeg (kind, s0, len); g.level = L; g.variant = variant;
+        g.aStart = s0 + len / 2; g.aLen = len / 2 - fade;
+    }
+    // band-limited noise (sibilance-like) around fc: steady (offSec = 0) or bursts
+    void bandNoise (double fc, double L, double onSec, double offSec, double sec, const String& kind)
+    {
+        const auto s0 = now(), len = smp (sec);
+        auto v = coloured (2, len);
+        const double w0 = 2 * kPi * fc / sr, q = 1.4, al = std::sin (w0) / (2 * q), a0 = 1 + al;
+        const double b0 = al / a0, b2 = -al / a0, a1 = -2 * std::cos (w0) / a0, a2 = (1 - al) / a0;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            double z1 = 0, z2 = 0;
+            for (auto& y : v) { const double in = y, out = b0 * in + z1; z1 = -a1 * out + z2; z2 = b2 * in - a2 * out; y = (float) out; }
+        }
+        double e = 0; for (auto y : v) e += (double) y * y;
+        const double g = std::pow (10.0, L / 20) / std::sqrt (e / (double) len + 1e-20);
+        const int64 on = smp (onSec), per = offSec > 0 ? smp (onSec + offSec) : len, fade = smp (0.003);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const int64 p = i % per;
+            const double w = offSec > 0 && p >= on ? 0.0 : p < fade ? (double) p / fade : (offSec > 0 && p > on - fade) ? (double) (on - p) / fade : 1.0;
+            x.push_back ((float) (w * v[(size_t) i] * g));
+        }
+        auto& sg = addSeg (kind, s0, len); sg.freq = fc; sg.level = L;
+        if (offSec > 0) sg.variant = "on " + String (roundToInt (onSec * 1000)) + " ms, off " + String (roundToInt (offSec * 1000)) + " ms";
+    }
+    // a slow level ramp (for probing): 1 kHz from -> to dB over sec
+    void levelRamp (double from, double to, double sec, const String& kind)
+    {
+        const auto s0 = now(), len = smp (sec);
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double L = from + (to - from) * (double) i / (double) len;
+            x.push_back ((float) (std::pow (10.0, L / 20) * std::sin (phase)));
+            phase += 2 * kPi * 1000 / sr; if (phase > 2 * kPi) phase -= 2 * kPi;
+        }
+        auto& g = addSeg (kind, s0, len); g.freq = from; g.freq2 = to; g.level = from;
+    }
     void pinkLevel (double L, double sec)
     {
         const auto s = now(), len = smp (sec), fade = smp (0.01);
@@ -831,16 +917,23 @@ static std::vector<std::pair<String, std::vector<float>>> loadStems (const Strin
     return out;
 }
 
-static Stim makeBattery (int type, double sr, int seed, const std::vector<std::pair<String, std::vector<float>>>& stems)
+struct BatteryOpts
+{
+    bool longTails = false;
+    std::vector<double> knees;   // from the adaptive probe: fine steps are added around these levels
+};
+
+static Stim makeBattery (int type, double sr, int seed, const std::vector<std::pair<String, std::vector<float>>>& stems, const BatteryOpts& opt = {})
 {
     Stim s (sr, seed);
+    const double tail = opt.longTails ? 12.0 : 4.0;
     s.silence (1.0, "silence");
     if (type == compression)
     {
         s.staircase (1000, -60, 0, 2, 0.5, "static_step");
         s.staircase (1000, 0, -60, 6, 0.5, "static_step_down");
         s.silence (1.0);
-        for (double hi : { -24.0, -12.0, 0.0 }) { s.stepResponse (1000, -40, hi, 1.5, 1.5, 4.0); s.silence (0.5); }
+        for (double hi : { -24.0, -12.0, 0.0 }) { s.stepResponse (1000, -40, hi, 1.5, 1.5, tail); s.silence (0.5); }
         s.staircase (100, -48, 0, 4, 0.4, "static_step");
         s.silence (0.5);
         s.staircase (5000, -48, 0, 4, 0.4, "static_step");
@@ -851,9 +944,11 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.silence (0.5);
         for (double L : { -36.0, -24.0, -12.0 }) s.pinkLevel (L, 2.0);
         // release vs. how long the compression was held (program-dependent release): -40 -> -6 dBFS for 50 ms ... 5 s
-        for (double hold : { 0.05, 0.2, 1.5, 5.0 }) { s.silence (0.5); s.stepResponse (1000, -40, -6, 1.5, hold, 4.0); }
+        for (double hold : { 0.05, 0.2, 1.5, 5.0 }) { s.silence (0.5); s.stepResponse (1000, -40, -6, 1.5, hold, tail); }
         // release vs. size of the drop: -6 dBFS held 1.5 s, then down by 3 / 6 / 12 / 24 dB
-        for (double drop : { 3.0, 6.0, 12.0, 24.0 }) { s.silence (0.5); s.stepResponse (1000, -6 - drop, -6, 1.0, 1.5, 4.0); }
+        for (double drop : { 3.0, 6.0, 12.0, 24.0 }) { s.silence (0.5); s.stepResponse (1000, -6 - drop, -6, 1.0, 1.5, tail); }
+        if (opt.longTails)   // slow ramps: opto compressors and levellers move over seconds
+        { s.silence (0.5); s.levelRamp (-40, -6, 8.0, "level_ramp"); s.levelRamp (-6, -40, 8.0, "level_ramp_down"); }
         // detector type: same RMS, different crest factor
         s.silence (0.5); s.crestSet (-18, 2.0);
         // burst timing grid: on 10 / 50 / 200 ms x off 20 / 150 / 500 ms
@@ -874,6 +969,28 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.silence (0.5);
         s.stepResponse (1000, -30, -6, 1.0, 1.5, 2.5);
     }
+    else if (type == target)
+    {
+        // smart / matching EQs: long noise in three colours (where they converge is the target), then a level check
+        static const char* names[] = { "brown", "pink", "white" };
+        for (int c = 0; c < 3; ++c) { s.noiseLevel (c, -18, 16.0, "target_noise", names[c]); s.silence (1.0); }
+        for (double L : { -30.0, -6.0 }) { s.noiseLevel (1, L, 10.0, "target_noise", L < -18 ? "pink -30" : "pink -6"); s.silence (1.0); }
+    }
+    else if (type == deesser)
+    {
+        // must leave non-sibilant material alone
+        for (double f : { 1000.0, 3000.0 }) for (double L : { -24.0, -12.0 }) s.tone (f, L, 0.8);
+        s.sweep (20, std::min (20000.0, sr * 0.45), -18, 4.0); s.silence (0.3);
+        // sibilance-like bands: steady, then bursts at three levels
+        for (double fc : { 3000.0, 4500.0, 6000.0, 8000.0, 10000.0 })
+        {
+            if (fc * 1.3 > sr / 2) continue;
+            s.bandNoise (fc, -18, 1.5, 0, 1.5, "sib_steady"); s.silence (0.3);
+            for (double L : { -30.0, -18.0, -6.0 }) { s.bandNoise (fc, L, 0.12, 0.24, 2.0, "sib_burst"); s.silence (0.3); }
+        }
+        for (double L : { -24.0, -12.0 }) s.pinkLevel (L, 2.0);
+        s.transients (-6, 0.5, 2.0);
+    }
     else
     {
         s.staircase (1000, -60, 0, 3, 0.4, "static_step");
@@ -885,6 +1002,15 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.silence (0.5);
         s.twoTone (60, 7000, 12, -12, 1.0, "imd_smpte");
         s.transients (-6, 0.5, 2.0);
+    }
+    // adaptive probe: fine steps (0.5 dB) up and down around each threshold it found, and a step across it
+    for (double K : opt.knees)
+    {
+        s.silence (0.5);
+        s.staircase (1000, std::max (-70.0, K - 4), std::min (0.0, K + 4), 0.5, 0.4, "static_step_fine");
+        s.staircase (1000, std::min (0.0, K + 4), std::max (-70.0, K - 4), 0.5, 0.4, "static_step_fine_down");
+        s.silence (0.5);
+        s.stepResponse (1000, std::max (-70.0, K - 6), std::min (0.0, K + 3), 1.5, 1.5, tail);
     }
     // real material, split by file so the same audio never lands in two sets
     Random r (seed + 7);
@@ -1045,6 +1171,23 @@ static Array<var> bandRatio (const Spectrum& in, const Spectrum& out, double lo,
     return r;
 }
 
+static Array<var> bandLevels (const Spectrum& s, double sr)
+{
+    std::vector<double> lv;
+    for (double fc : thirdOctaves())
+    {
+        const double f0 = fc * std::pow (2.0, -1.0 / 6), f1 = fc * std::pow (2.0, 1.0 / 6);
+        double p = 0;
+        for (int k = (int) std::ceil (f0 / s.df); k <= (int) std::floor (f1 / s.df) && k < (int) s.pow.size(); ++k) p += s.pow[(size_t) k];
+        lv.push_back (fc < sr * 0.45 && p > 0 ? pdb (p) : NAN);
+    }
+    double m = 0; int c = 0;
+    for (size_t i = 0; i < lv.size(); ++i) if (thirdOctaves()[i] >= 100 && thirdOctaves()[i] <= 10000 && std::isfinite (lv[i])) { m += lv[i]; ++c; }
+    m = c ? m / c : 0;
+    Array<var> a; for (auto v : lv) a.add (std::isfinite (v) ? num (v - m, 2) : var());
+    return a;
+}
+
 static void harmonics (DynamicObject& o, const float* y, int64 n, double f, double sr)
 {
     const auto s = spectrumOf (y, std::min<int64> (n, 16384), sr, true);
@@ -1197,11 +1340,16 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
         o->setProperty ("high_db", sg.high);
         o->setProperty ("hold_ms", num ((double) (sg.tDown - sg.tUp) * 1000.0 / sr, 0));
     }
-    else if (k == "sweep" || k == "pink" || k == "stem" || k == "program")
+    else if (k == "sweep" || k == "pink" || k == "stem" || k == "program" || k == "target_noise" || k.startsWith ("sib_"))
     {
         const auto si = spectrumOf (xi, n, sr, false), so = spectrumOf (yo, n, sr, false);
         o->setProperty ("third_octave_hz", [] { Array<var> a; for (double f : thirdOctaves()) a.add (num (f, 1)); return a; }());
         o->setProperty (k == "sweep" ? "response_db" : "tone_db", bandRatio (si, so, k == "sweep" ? sg.freq * 1.2 : 20, k == "sweep" ? sg.freq2 / 1.2 : sr * 0.45));
+        if (k != "sweep")   // absolute spectra, normalised to their 100 Hz - 10 kHz average (the tonal shape, independent of loudness)
+        {
+            o->setProperty ("in_spectrum_db", bandLevels (si, sr));
+            o->setProperty ("out_spectrum_db", bandLevels (so, sr));
+        }
     }
     else if (k == "imd_smpte")
     {
@@ -1397,6 +1545,62 @@ static int runJob (Job job)
             }
         }
 
+        // ---- adaptive probe: find thresholds (gates, knees) and how long release takes, then refine the test signal
+        BatteryOpts bopt; bopt.longTails = job.longTails;
+        var probeInfo;
+        if (job.adaptive && job.stimulusFrom.isEmpty() && (job.type == compression || job.type == other || job.type == deesser))
+        {
+            std::vector<std::pair<AudioProcessorParameter*, float>> mid;
+            for (auto& rl : job.roles) mid.push_back ({ ps[rl.param], rl.values[rl.values.size() / 2] });
+            Stim pr (sr, job.seed);
+            pr.silence (0.5);
+            pr.levelRamp (-70, 0, 14.0, "probe_up");
+            pr.sineRun (1000, 0, 0, pr.smp (1.0));
+            pr.levelRamp (0, -70, 14.0, "probe_down");
+            pr.sineRun (1000, -70, -6, pr.smp (2.0));
+            const int64 relAt = pr.now();
+            pr.sineRun (1000, -6, -40, pr.smp (15.0));
+            pr.x.push_back (0);
+            say ("Probing the plug-in (about 50 s of audio) ...");
+            const auto rr = renderTake (h, pr.x, mid, nullptr, nullptr, job.block, sr, job.settleSec);
+            const auto ge = gainEnvelope (pr.x, rr.out[0], sr);
+            const double fpms = sr / 1000.0;
+            std::vector<double> knees;
+            for (auto& sg : pr.segs)
+            {
+                if (! sg.kind.startsWith ("probe_")) continue;
+                const bool up = sg.kind == "probe_up";
+                std::vector<double> g;   // gain at each 0.5 dB of input level
+                for (double L = -66; L <= -2; L += 0.5)
+                {
+                    const double frac = up ? (L + 70) / 70 : -L / 70;
+                    const int64 j = (int64) ((double) (sg.start + (int64) (frac * (double) sg.len)) / fpms);
+                    g.push_back (j >= 0 && j < (int64) ge.size() ? (double) ge[(size_t) j] : NAN);
+                }
+                for (size_t i = 2; i + 2 < g.size(); ++i)
+                {
+                    const double jump = std::abs (g[i + 2] - g[i - 2]), curv = std::abs ((g[i + 2] - g[i]) - (g[i] - g[i - 2]));
+                    if (! std::isfinite (jump) || ! std::isfinite (curv) || (jump < 3.0 && curv < 1.0)) continue;
+                    const double L = -66 + 0.5 * (double) i;
+                    if (std::none_of (knees.begin(), knees.end(), [&] (double k) { return std::abs (k - L) < 3; })) knees.push_back (L);
+                }
+            }
+            if (knees.size() > 3) knees.resize (3);
+            const int64 j0 = (int64) ((double) relAt / fpms), j1 = (int64) ge.size() - 50;
+            const double gf = meanOver (ge, j1 - 1000, j1);
+            double settleS = 0;
+            for (int64 j = j1; j > j0; --j) if (std::isfinite (ge[(size_t) j]) && std::isfinite (gf) && std::abs (ge[(size_t) j] - gf) > 1.0) { settleS = (double) (j - j0) / 1000.0; break; }
+            bopt.knees = knees;
+            if (settleS > 3.0) bopt.longTails = true;
+            auto* po = new DynamicObject();
+            Array<var> kv; for (auto k : knees) kv.add (k);
+            po->setProperty ("thresholds_db", kv); po->setProperty ("release_settle_s", num (settleS, 2)); po->setProperty ("long_tails", bopt.longTails);
+            probeInfo = var (po);
+            StringArray kt; for (auto k : knees) kt.add (String (k, 1) + " dB");
+            say ("Probe: " + (knees.empty() ? String ("no sharp thresholds") : "thresholds near " + kt.joinIntoString (", ")) + "; release settles in "
+                 + String (settleS, 1) + " s" + (bopt.longTails ? " (using 12 s release tests)" : String()));
+        }
+
         const auto stems = job.stimulusFrom.isEmpty() ? loadStems (job.stems, sr, 60) : std::vector<std::pair<String, std::vector<float>>> {};
         Stim stim (sr, job.seed);
         if (job.stimulusFrom.isNotEmpty())
@@ -1405,7 +1609,7 @@ static int runJob (Job job)
             if (! loadStimFrom (File (job.stimulusFrom), stim, serr)) { say ("Could not reuse the test signal: " + serr); return 1; }
             say ("Replaying the test signal of " + File (job.stimulusFrom).getFileName());
         }
-        else stim = makeBattery (job.type, sr, job.seed, stems);
+        else stim = makeBattery (job.type, sr, job.seed, stems, bopt);
         const int64 N = (int64) stim.x.size();
 
         // ---- parameter combinations
@@ -1534,7 +1738,6 @@ static int runJob (Job job)
             t->setProperty ("null_residual_db", num (pdb (resid / std::max (a * a * xx, 1e-30)), 2));
             if (r.out.size() > 1) t->setProperty ("stereo_diff_db", num (pdb (stereo / std::max (yy, 1e-30)), 1));
             t->setProperty ("gain_env", "env/" + name + "_gain.npy");
-            takesOut << json1 (var (t)) << "\n";
 
             Summary s { name, paramsVar (c), {}, sp };
             for (auto& sg : st.segs)
@@ -1556,6 +1759,14 @@ static int runJob (Job job)
                 segOut << json1 (rowVar) << "\n";
                 s.segs.push_back (rowVar);
             }
+            // a common axis for lining up different plug-ins: average gain on real material (stems), else on pink noise
+            {
+                double sum = 0; int cnt = 0; String basis = "stems";
+                for (auto& rv : s.segs) if (rv["kind"].toString() == "stem" && ! rv["m"]["gain_db"].isVoid()) { sum += (double) rv["m"]["gain_db"]; ++cnt; }
+                if (cnt == 0) { basis = "pink"; for (auto& rv : s.segs) if ((rv["kind"].toString() == "pink" || rv["kind"].toString() == "target_noise") && ! rv["m"]["gain_db"].isVoid()) { sum += (double) rv["m"]["gain_db"]; ++cnt; } }
+                if (cnt > 0) { t->setProperty ("program_gain_db", num (sum / cnt, 2)); t->setProperty ("program_gain_basis", basis); }
+            }
+            takesOut << json1 (var (t)) << "\n";
             summ.push_back (s);
         };
 
@@ -1631,6 +1842,7 @@ static int runJob (Job job)
         hs->setProperty ("determinism_max_diff_db", num (db (detDiff), 1));
         m->setProperty ("host", var (hs));
         m->setProperty ("capture_type", typeName (job.type));
+        if (probeInfo.isObject()) m->setProperty ("probe", probeInfo);
         m->setProperty ("strategy", job.strategy);
         if (job.context.isNotEmpty()) m->setProperty ("context", job.context);
         m->setProperty ("job", job.toVar());

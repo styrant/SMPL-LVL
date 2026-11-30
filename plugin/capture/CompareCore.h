@@ -346,4 +346,125 @@ static std::vector<float> mapValues (const var& refRole, const Capture& A, const
     }
     return out;
 }
+
+// ======================================================================= consensus target
+// Several "smart" plug-ins captured with the Target type: where each one lands (its average output shape after
+// settling), how strongly it imposes that shape (brown / pink / white converging), and the median across plug-ins.
+struct Landing { String plugin, take, setting; std::vector<double> curve, spread; double strength = 0; };
+
+static bool landingOf (const Capture& c, Landing& best)
+{
+    const auto& F = thirdOctaves();
+    bool any = false;
+    for (auto& t : c.takes)
+    {
+        const String tn = t["take"].toString();
+        if (tn.startsWith ("sweep")) continue;
+        std::vector<std::vector<double>> curves;   // the three colours at -18, plus any vocals
+        for (auto& sg : c.segsOf (tn))
+        {
+            const auto kind = sg["kind"].toString(), variant = sg["variant"].toString();
+            if (! ((kind == "target_noise" && (variant == "brown" || variant == "pink" || variant == "white")) || kind == "stem")) continue;
+            const auto& o = sg["m"]["out_spectrum_db"];
+            if (! o.isArray()) continue;
+            std::vector<double> v; for (int i = 0; i < o.size(); ++i) v.push_back (o[i].isVoid() ? NAN : (double) o[i]);
+            curves.push_back (v);
+        }
+        if (curves.size() < 2) continue;
+        Landing L; L.plugin = c.pluginName(); L.take = tn;
+        if (auto* d = t["params"].getDynamicObject()) for (auto& kv : d->getProperties()) L.setting << kv.name.toString() << " " << kv.value["text"].toString() << " ";
+        double sp = 0; int cnt = 0;
+        for (size_t b = 0; b < F.size(); ++b)
+        {
+            double m = 0, m2 = 0; int k = 0;
+            for (auto& cv : curves) if (b < cv.size() && std::isfinite (cv[b])) { m += cv[b]; m2 += cv[b] * cv[b]; ++k; }
+            m = k ? m / k : NAN;
+            const double sd = k > 1 ? std::sqrt (std::max (0.0, m2 / k - m * m)) : NAN;
+            L.curve.push_back (m); L.spread.push_back (sd);
+            if (F[b] >= 100 && F[b] <= 10000 && std::isfinite (sd)) { sp += sd; ++cnt; }
+        }
+        // strength: how much closer the outputs are than the inputs were (brown vs white differ by ~ +-10 dB going in)
+        L.strength = cnt ? sp / cnt : 99;
+        if (! any || L.strength < best.strength) { best = L; any = true; }
+    }
+    return any;
+}
+
+static String consensusTarget (const std::vector<Capture>& refs, const Capture* candidate, const File& outDir, String& err)
+{
+    const auto& F = thirdOctaves();
+    std::vector<Landing> L;
+    for (auto& c : refs) { Landing l; if (landingOf (c, l)) L.push_back (l); }
+    if (L.empty()) { err = "none of the captures has Target-type measurements (capture them with type Target)"; return {}; }
+    Landing cand; const bool hasCand = candidate != nullptr && landingOf (*candidate, cand);
+    std::vector<double> med, lo, hi;
+    for (size_t b = 0; b < F.size(); ++b)
+    {
+        std::vector<double> v; for (auto& l : L) if (b < l.curve.size() && std::isfinite (l.curve[b])) v.push_back (l.curve[b]);
+        std::sort (v.begin(), v.end());
+        if (v.empty()) { med.push_back (NAN); lo.push_back (NAN); hi.push_back (NAN); continue; }
+        auto q = [&] (double p) { const double x = p * (double) (v.size() - 1); const size_t i = (size_t) x; return i + 1 < v.size() ? v[i] + (v[i + 1] - v[i]) * (x - (double) i) : v.back(); };
+        med.push_back (q (0.5)); lo.push_back (q (0.25)); hi.push_back (q (0.75));
+    }
+    outDir.createDirectory();
+    auto arr = [] (const std::vector<double>& v) { Array<var> a; for (auto x : v) a.add (std::isfinite (x) ? num (x, 2) : var()); return a; };
+    auto* r = new DynamicObject();
+    Array<var> hz; for (auto f : F) hz.add (num (f, 1));
+    r->setProperty ("third_octave_hz", hz);
+    r->setProperty ("consensus_db", arr (med)); r->setProperty ("q25_db", arr (lo)); r->setProperty ("q75_db", arr (hi));
+    Array<var> pl;
+    for (auto& l : L)
+    {
+        auto* o = new DynamicObject();
+        o->setProperty ("plugin", l.plugin); o->setProperty ("take", l.take); o->setProperty ("setting", l.setting.trim());
+        o->setProperty ("landing_db", arr (l.curve)); o->setProperty ("colour_spread_db", num (l.strength, 2));
+        pl.add (var (o));
+    }
+    r->setProperty ("plugins", pl);
+    String s;
+    s << "Consensus target from " << (int) L.size() << " plug-in(s). Spread between brown / pink / white after each plug-in (lower = imposes its target more strongly):\n";
+    for (auto& l : L) s << "   " << l.plugin.paddedRight (' ', 28) << " " << String (l.strength, 2) << " dB   (" << l.setting.trim() << ")\n";
+    double dev = 0, worst = 0; int nd = 0; String worstAt;
+    if (hasCand)
+    {
+        Array<var> diff;
+        for (size_t b = 0; b < F.size(); ++b)
+        {
+            const double d = b < cand.curve.size() ? cand.curve[b] - med[b] : NAN;
+            diff.add (std::isfinite (d) ? num (d, 2) : var());
+            if (std::isfinite (d) && F[b] >= 63 && F[b] <= 12500) { dev += d * d; ++nd; if (std::abs (d) > std::abs (worst)) { worst = d; worstAt = String (roundToInt (F[b])) + " Hz"; } }
+        }
+        r->setProperty ("candidate", cand.plugin); r->setProperty ("candidate_landing_db", arr (cand.curve)); r->setProperty ("candidate_minus_consensus_db", diff);
+        s << cand.plugin << " lands within +/-" << String (std::sqrt (dev / std::max (1, nd)), 2) << " dB of the consensus (63 Hz - 12.5 kHz), furthest " << String (worst, 1) << " dB at " << worstAt << "\n";
+        s << "   per band (candidate - consensus):";
+        for (size_t b = 0; b < F.size(); b += 3) if (b < cand.curve.size() && std::isfinite (cand.curve[b]) && std::isfinite (med[b])) s << "  " << (F[b] >= 1000 ? String (F[b] / 1000, 1) + "k" : String (roundToInt (F[b]))) << " " << String (cand.curve[b] - med[b], 1);
+        s << "\n";
+    }
+    outDir.getChildFile ("consensus_target.json").replaceWithText (JSON::toString (var (r)));
+    // plot
+    const int W = 760, H = 360, L0 = 50, R0 = 12, T0 = 16, B0 = 34;
+    double y0 = -15, y1 = 10;
+    auto X = [&] (double f) { return L0 + (W - L0 - R0) * std::log (f / 20.0) / std::log (1000.0); };
+    auto Y = [&] (double v) { return T0 + (H - T0 - B0) * (1 - (jlimit (y0, y1, v) - y0) / (y1 - y0)); };
+    String svg; svg << "<svg viewBox='0 0 " << W << " " << H << "' class='plot'>";
+    for (double v = y0; v <= y1; v += 5) svg << "<line x1='" << L0 << "' x2='" << W - R0 << "' y1='" << Y (v) << "' y2='" << Y (v) << "' stroke='#2a2c33'/><text x='" << L0 - 6 << "' y='" << Y (v) + 4 << "' class='a' text-anchor='end'>" << String ((int) v) << "</text>";
+    for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0 }) svg << "<text x='" << X (f) << "' y='" << H - 12 << "' class='a' text-anchor='middle'>" << (f >= 1000 ? String (f / 1000, 0) + "k" : String ((int) f)) << "</text>";
+    String band;
+    for (size_t b = 0; b < F.size(); ++b) if (std::isfinite (hi[b])) band << String (X (F[b]), 1) << "," << String (Y (hi[b]), 1) << " ";
+    for (size_t b = F.size(); b-- > 0;) if (std::isfinite (lo[b])) band << String (X (F[b]), 1) << "," << String (Y (lo[b]), 1) << " ";
+    svg << "<polygon points='" << band << "' fill='#ffffff14'/>";
+    auto poly = [&] (const std::vector<double>& v, const char* col, float w)
+    { String p; for (size_t b = 0; b < F.size() && b < v.size(); ++b) if (std::isfinite (v[b])) p << String (X (F[b]), 1) << "," << String (Y (v[b]), 1) << " "; svg << "<polyline fill='none' stroke='" << col << "' stroke-width='" << w << "' points='" << p << "'/>"; };
+    for (auto& l : L) poly (l.curve, "#8b8d9688", 1.0f);
+    poly (med, "#e8e8ec", 2.4f);
+    if (hasCand) poly (cand.curve, "#ff4f6d", 2.2f);
+    svg << "</svg>";
+    String h;
+    h << "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Consensus target</title><style>body{background:#16171b;color:#e8e8ec;font:14px system-ui;margin:24px auto;max-width:900px;padding:0 16px}"
+         "pre{background:#0e0f12;border:1px solid #2b2d34;border-radius:8px;padding:14px;white-space:pre-wrap}.plot{width:100%;background:#0e0f12;border:1px solid #2b2d34;border-radius:8px}.plot .a{fill:#8b8d96;font-size:10px}.k{color:#8b8d96}</style>"
+         "<h1 style='font-size:20px'>Consensus target</h1><p class='k'>Average output shape (dB, normalised to the 100 Hz - 10 kHz mean). Grey: each plug-in; white: median, shaded: middle half; red: candidate.</p>"
+      << svg << "<pre>" << s << "</pre>";
+    outDir.getChildFile ("consensus_target.html").replaceWithText (h);
+    return s;
+}
 } // namespace cap

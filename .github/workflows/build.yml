@@ -93,6 +93,7 @@ jobs:
           path: |
             build/smpl_capture_artefacts/Release/smpl-capture.exe
             plugin/capture/README.md
+            plugin/capture/GUIDE.md
           retention-days: 30
 
       - name: Upload installer
