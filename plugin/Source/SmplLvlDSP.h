@@ -128,9 +128,9 @@ class Engine
 public:
     static constexpr int kMaxCh = 2;
     static constexpr int kMaxBands = 8;
-    static constexpr double kRatioSlope = 2.0 / 3.0;  // fixed 3:1
+    static constexpr double kRatioSlope = 0.6621;     // ~3:1 toward the target
     static constexpr double kMaxBoost = 14.0;
-    static constexpr double kCalFit = -1.7;          // fitted to reference renders
+    static constexpr double kCalFit = -4.65;         // pink-noise calibration, fitted to reference captures
 
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
@@ -168,7 +168,7 @@ public:
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
+        ms = 0; g = 0; lastL = -120; lvSt = lvGs = lvGg = lvPk = 0; lvClosed = false; lvHold = 0; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
         cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
@@ -401,16 +401,48 @@ private:
         }
     }
 
-    // Leveller (measured from the reference): ~3:1 toward the target, max +14 dB, instant attack, 4 dB/s release.
+    // Leveller, calibrated against a 20-setting capture of the reference leveller (balances to pink noise, adjusts the
+    // volume in linear ramps like manual riding):
+    //   detector: K-weighted power, 15 ms rise / 0.39 s fall; target = pink-noise-calibrated level
+    //   gain:     ~3:1 toward the target x amount, max +14 dB; moves in straight dB ramps (down 250 dB/s, up 9.7 dB/s)
+    //   gate:     part of the leveller (only while it's on): own 3.6 ms detector, opens above -39.5 (or on a peak above
+    //             -31 dBFS, so quiet but dense material like breathy noise opens it while steady low tones don't), closes 3.9 dB lower
+    //             after 82 ms, -25.4 dB deep, closes at 34 dB/s x amount^0.95, opens at 571 dB/s
+    static constexpr double kLvAttackS = 0.01462, kLvReleaseS = 0.3871, kLvDownDbS = 250.0, kLvUpDbS = 9.660;
+    static constexpr double kLvGateDb = -39.5, kLvGateOpenPeakDb = -31.0, kLvGateHystDb = 3.924, kLvGateHoldS = 0.08186, kLvGateDepthDb = -25.42,
+                            kLvGateCloseDbS = 34.0, kLvGateCloseExp = 0.9489, kLvGateOpenDbS = 571.2, kLvGateDetS = 0.003613;
+    double lvSt = 0, lvGs = 0, lvGg = 0, lvPk = 0;
+    bool lvClosed = false;
+    int lvHold = 0;
+
     inline void levelModule (double* x, int numCh, const Params& p)
     {
-        const double L = detect (det, ms, x, numCh);
+        double m = 0;
+        for (int c = 0; c < numCh; ++c) m += x[c];
+        m /= numCh;
+        const double k = det[1].run (det[0].run (m)), k2 = k * k;
+        double pk = 0; for (int c = 0; c < numCh; ++c) pk = std::max (pk, std::abs (x[c]));
+        lvPk = std::max (pk, lvPk * std::exp (-1.0 / (0.02 * sr)));
+        const double aa = std::exp (-1.0 / (kLvAttackS * sr)), ar = std::exp (-1.0 / (kLvReleaseS * sr)), ag = std::exp (-1.0 / (kLvGateDetS * sr));
+        lvSt = k2 > lvSt ? aa * lvSt + (1 - aa) * k2 : ar * lvSt + (1 - ar) * k2;
+        lvGs = ag * lvGs + (1 - ag) * k2;
+        const double L = 10 * std::log10 (lvSt + 1e-12) + cal, Lg = 10 * std::log10 (lvGs + 1e-12) + cal;
         lastL = L;
         const double gt = std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * p.amount;
-        g = gt < g ? gt : std::min (gt, g + 4.0 / sr);
-        if (std::abs (g) > 1e-6)
+        g = gt < g ? std::max (gt, g - kLvDownDbS / sr) : std::min (gt, g + kLvUpDbS / sr);
+        // the leveller's own gate: quiet passages (room, breaths) are pulled down instead of being lifted
+        const bool on = p.amount > 0;
+        if (! on) lvClosed = false;
+        else if (lvClosed) { if (Lg >= kLvGateDb || 20 * std::log10 (lvPk + 1e-9) >= kLvGateOpenPeakDb) lvClosed = false; }
+        else if (Lg < kLvGateDb - kLvGateHystDb) { if (++lvHold > (int) (kLvGateHoldS * sr)) { lvClosed = true; lvHold = 0; } }
+        else lvHold = 0;
+        const double tgt = lvClosed ? kLvGateDepthDb : 0.0;
+        lvGg = lvGg > tgt ? std::max (tgt, lvGg - kLvGateCloseDbS * std::pow (std::max (p.amount, 1e-3f), kLvGateCloseExp) / sr)
+                          : std::min (tgt, lvGg + kLvGateOpenDbS / sr);
+        const double total = g + lvGg;
+        if (std::abs (total) > 1e-6)
         {
-            const double lin = std::pow (10.0, g / 20);
+            const double lin = std::pow (10.0, total / 20);
             for (int c = 0; c < numCh; ++c) x[c] *= lin;
         }
     }
