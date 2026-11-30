@@ -63,7 +63,7 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
 - **Full:** every take's complete output, as before.
 - **None:** measurements and envelopes only.
 
-`smpl-capture --expand <capture folder>` rebuilds compact takes to ordinary audio (`takes/*.expanded.flac`, to about −115 dB). **Export analysis pack** also converts older full captures to compact audio, so their packs include the audio at a small size.
+`smpl-capture --expand <capture folder>` rebuilds compact takes to ordinary audio (`takes/*.expanded.flac`, to about −115 dB). **Export analysis pack** and **Pack existing captures...** (Run page; pick one capture or a whole folder of them) also convert older full captures to compact audio, so their packs include the audio at a small size.
 
 **Worst moments (Compare report):** the 10 places where the two plug-ins differ most, each with a plot of reference vs candidate gain around it.
 

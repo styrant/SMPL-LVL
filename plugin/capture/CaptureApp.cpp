@@ -1,3 +1,4 @@
+#include <thread>
 // SMPL Capture: GUI front end. Five steps: plug-in, capture type, controls, render settings, run.
 // The command line still works for scripted runs:  smpl-capture --job job.json [out]   |   smpl-capture --list plugin.vst3
 
@@ -738,7 +739,14 @@ public:
             if (z == File()) append ("Couldn't make the pack: " + err);
             else { append ("Analysis pack: " + z.getFullPathName() + "  (" + File::descriptionOfSizeInBytes (z.getSize()) + ")"); z.revealToUser(); }
         };
-        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder, &pack, &packAudio,
+        packAny.setTooltip ("Make analysis packs for captures you already have: pick one capture folder, or a folder of captures (e.g. SMPL Captures) to pack them all");
+        packAny.onClick = [this]
+        {
+            chooser = std::make_unique<FileChooser> ("Capture folder, or a folder of captures", File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("SMPL Captures"));
+            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                                  [this] (const FileChooser& fc) { if (fc.getResult().isDirectory()) packFolders (fc.getResult()); });
+        };
+        for (Component* c : std::initializer_list<Component*> { &packAny, &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder, &pack, &packAudio,
                                                                 &addQueue, &runQueue, &clearQueue, &queueInfo }) addAndMakeVisible (c);
         styleLabel (queueInfo, 12, col::dim);
         addQueue.setTooltip ("Save this setup to the batch queue instead of running it now (set up the next plug-in, add it, and so on)");
@@ -746,7 +754,7 @@ public:
         clearQueue.onClick = [this] { queue.clear(); saveQueue(); showQueue(); };
         loadQueue(); showQueue();
     }
-    ~RunPage() override { stopRender(); }
+    ~RunPage() override { stopRender(); if (packThread.joinable()) packThread.join(); }
 
     void resized() override
     {
@@ -758,7 +766,7 @@ public:
         openFolder.setBounds (b.removeFromRight (120)); b.removeFromRight (8); openReport.setBounds (b.removeFromRight (130));
         r.removeFromTop (10);
         bar.setBounds (r.removeFromTop (20)); r.removeFromTop (10);
-        { auto p = r.removeFromBottom (32); pack.setBounds (p.removeFromLeft (190)); p.removeFromLeft (10); packAudio.setBounds (p.removeFromLeft (200)); r.removeFromBottom (8); }
+        { auto p = r.removeFromBottom (32); pack.setBounds (p.removeFromLeft (190)); p.removeFromLeft (10); packAudio.setBounds (p.removeFromLeft (200)); p.removeFromLeft (10); packAny.setBounds (p.removeFromLeft (220)); r.removeFromBottom (8); }
         { auto q = r.removeFromBottom (30); addQueue.setBounds (q.removeFromLeft (150)); q.removeFromLeft (8); runQueue.setBounds (q.removeFromLeft (130)); q.removeFromLeft (8);
           clearQueue.setBounds (q.removeFromLeft (100)); q.removeFromLeft (10); queueInfo.setBounds (q); r.removeFromBottom (8); }
         log.setBounds (r);
@@ -830,6 +838,48 @@ private:
     Label title;
     TextButton cancel { "Cancel" }, openReport { "Open report" }, openFolder { "Open folder" }, pack { "Export analysis pack" };
     ToggleButton packAudio { "include take audio" };
+    TextButton packAny { "Pack existing captures..." };
+    std::unique_ptr<FileChooser> chooser;
+    std::thread packThread;
+    std::atomic<bool> packing { false };
+
+    void packFolders (const File& root)
+    {
+        if (packing.exchange (true)) { append ("Already packing."); return; }
+        Array<File> caps;
+        auto addIf = [&] (const File& d) { if (d.getChildFile ("manifest.json").existsAsFile()) caps.add (d); };
+        addIf (root);
+        if (caps.isEmpty())
+            for (auto& d : root.findChildFiles (File::findDirectories, false))
+            {
+                addIf (d);
+                for (auto& s2 : d.findChildFiles (File::findDirectories, false)) if (s2.getFileName().startsWith ("sr")) addIf (s2);
+            }
+        if (caps.isEmpty()) { append ("No captures found in " + root.getFullPathName()); packing = false; return; }
+        const bool full = packAudio.getToggleState();
+        packAny.setEnabled (false);
+        append ("Packing " + String (caps.size()) + " capture(s)...");
+        if (packThread.joinable()) packThread.join();
+        SafePointer<RunPage> self (this);
+        packThread = std::thread ([self, caps, full]
+        {
+            int ok = 0; int64 bytes = 0;
+            for (int i = 0; i < caps.size(); ++i)
+            {
+                String err; const auto z = cap::writeAnalysisPack (caps[i], full, err);
+                String msg = "[" + String (i + 1) + "/" + String (caps.size()) + "] " + caps[i].getFileName() + ": "
+                           + (z == File() ? "failed: " + err : File::descriptionOfSizeInBytes (z.getSize()));
+                if (z != File()) { ++ok; bytes += z.getSize(); }
+                MessageManager::callAsync ([self, msg] { if (self) self->append (msg); });
+            }
+            MessageManager::callAsync ([self, ok, bytes, n = caps.size()]
+            {
+                if (! self) return;
+                self->append ("Packed " + String (ok) + " of " + String (n) + ", " + File::descriptionOfSizeInBytes (bytes) + " in all. Each zip is next to its capture folder.");
+                self->packAny.setEnabled (true); self->packing = false;
+            });
+        });
+    }
     double progress = 0;
     ProgressBar bar { progress };
     TextEditor log;
