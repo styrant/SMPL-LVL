@@ -603,7 +603,7 @@ public:
     {
         auto r = getLocalBounds();
         title.setBounds (r.removeFromTop (30)); r.removeFromTop (8);
-        summary.setBounds (r.removeFromTop (96)); r.removeFromTop (8);
+        summary.setBounds (r.removeFromTop (140)); r.removeFromTop (8);
         auto b = r.removeFromTop (36);
         start.setBounds (b.removeFromLeft (160)); b.removeFromLeft (8); cancel.setBounds (b.removeFromLeft (100)); b.removeFromLeft (16);
         openFolder.setBounds (b.removeFromRight (120)); b.removeFromRight (8); openReport.setBounds (b.removeFromRight (130));
@@ -1114,6 +1114,22 @@ private:
         if (! held.isEmpty()) s << "Held: " << held.joinIntoString (", ") << "\n";
         if (j.type == cap::compression && std::none_of (j.roles.begin(), j.roles.end(), [] (auto& r) { return r.key == "threshold" || r.key == "amount"; }))
             s << "No threshold or amount picked: the compressor is only captured at its current setting.\n";
+        // the plug-in's starting state as it reports it: every switch, plus anything moved from its default
+        if (auto* ps = st.params())
+        {
+            StringArray sw, moved;
+            for (int i = 0; i < ps->size(); ++i)
+            {
+                auto* p = (*ps)[i];
+                const auto name = p->getName (40);
+                if (name.startsWithIgnoreCase ("MIDI CC") || name.startsWithIgnoreCase ("Control ")) continue;
+                const auto txt = (p->getCurrentValueAsText() + " " + p->getLabel()).trim();
+                if (cap::choiceCount (p) > 0 && cap::choiceCount (p) <= 4) sw.add (name + ": " + txt + " (value " + String (p->getValue(), 2) + ")");
+                else if (std::abs (p->getValue() - p->getDefaultValue()) > 1e-3) moved.add (name + ": " + txt);
+            }
+            if (! sw.isEmpty()) s << "Switches as the plug-in reports them: " << sw.joinIntoString (",  ") << "\n";
+            if (! moved.isEmpty()) s << "Moved from default: " << moved.joinIntoString (",  ") << "\n";
+        }
         s << render.estimate.getText().replace ("\n", ", ") << "\nTo: " << j.out;
         return s;
     }
