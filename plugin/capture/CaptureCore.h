@@ -25,6 +25,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 #include <numeric>
 #include <set>
+#include <map>
 #include <iostream>
 #include <string>
 
@@ -116,7 +117,7 @@ struct RoleSel
 
 struct Job
 {
-    String plugin;
+    String plugin, pluginName;   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
     int type = other;
     std::vector<RoleSel> roles;
     String strategy = "grid";   // grid | random | oneAtATime
@@ -131,6 +132,7 @@ struct Job
         auto* o = new DynamicObject();
         o->setProperty ("tool", String ("smpl-capture ") + kToolVersion);
         o->setProperty ("plugin", plugin);
+        if (pluginName.isNotEmpty()) o->setProperty ("pluginName", pluginName);
         o->setProperty ("type", typeName (type));
         Array<var> rs;
         for (auto& r : roles)
@@ -156,6 +158,7 @@ struct Job
     {
         Job j;
         j.plugin = v["plugin"].toString();
+        j.pluginName = v["pluginName"].toString();
         const auto t = v["type"].toString();
         j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
         if (auto* rs = v["roles"].getArray())
@@ -196,8 +199,10 @@ struct Host
         else MessageManager::callSync ([this] { inst.reset(); });
     }
 
-    bool load (const String& path, double sr, int block, bool realtime, String& err)
+    String sub;   // plug-in name inside a shell file (Waves WaveShell); empty for a normal .vst3
+    bool load (const String& path, double sr, int block, bool realtime, String& err, const String& subName = {})
     {
+        sub = subName;
         if (! MessageManager::getInstance()->isThisTheMessageThread())   // plug-ins expect to be created on the message thread
         {
             bool ok = false;
@@ -207,13 +212,36 @@ struct Host
         return loadHere (path, sr, block, realtime, err);
     }
 
+    // every plug-in a file holds: one for a normal .vst3, many for a shell such as Waves' WaveShell (cached: scanning a shell is slow)
+    std::vector<PluginDescription> typesIn (const String& path)
+    {
+        static std::map<String, std::vector<PluginDescription>> cache;
+        if (auto it = cache.find (path); it != cache.end()) return it->second;
+        std::vector<PluginDescription> v;
+        auto scan = [&]
+        {
+            OwnedArray<PluginDescription> found;
+            for (int i = 0; i < fm.getNumFormats(); ++i) fm.getFormat (i)->findAllTypesForFile (found, path);
+            for (auto* d : found) v.push_back (*d);
+            std::sort (v.begin(), v.end(), [] (auto& a, auto& b) { return a.name.compareNatural (b.name) < 0; });
+        };
+        if (MessageManager::getInstance()->isThisTheMessageThread()) scan(); else MessageManager::callSync (scan);
+        if (! v.empty()) cache[path] = v;
+        return v;
+    }
+
     bool loadHere (const String& path, double sr, int block, bool realtime, String& err)
     {
-        OwnedArray<PluginDescription> found;
-        for (int i = 0; i < fm.getNumFormats(); ++i)
-            fm.getFormat (i)->findAllTypesForFile (found, path);
-        if (found.isEmpty()) { err = "no plug-in found in " + path; return false; }
-        desc = *found[0];
+        const auto types = typesIn (path);
+        if (types.empty()) { err = "no plug-in found in " + path; return false; }
+        if (sub.isNotEmpty())
+        {
+            auto it = std::find_if (types.begin(), types.end(), [&] (auto& d) { return d.name.equalsIgnoreCase (sub) || d.createIdentifierString() == sub; });
+            if (it == types.end()) { err = "'" + sub + "' is not in " + File (path).getFileName(); return false; }
+            desc = *it;
+        }
+        else if (types.size() > 1) { err = "this file is a shell with " + String ((int) types.size()) + " plug-ins: choose one"; return false; }
+        else desc = types[0];
         inst = fm.createPluginInstance (desc, sr, block, err);
         if (inst == nullptr) return false;
 
@@ -1044,7 +1072,7 @@ static int runJob (Job job)
 
         Host h;
         String err;
-        if (! h.load (job.plugin, sr, job.block, job.realtime, err)) { say ("Could not load the plug-in: " + err); return 1; }
+        if (! h.load (job.plugin, sr, job.block, job.realtime, err, job.pluginName)) { say ("Could not load the plug-in: " + err); return 1; }
         const auto& ps = h.params();
         for (auto& r : job.roles)
         {

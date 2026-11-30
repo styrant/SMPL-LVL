@@ -61,7 +61,7 @@ static void styleLabel (Label& l, float size, Colour c, bool bold = false)
 struct State
 {
     cap::Host host;               // the plug-in as loaded for the UI (parameter names, value text)
-    String pluginPath;
+    String pluginPath, pluginName;   // pluginName: the plug-in inside a shell file (Waves)
     int type = 0;                 // 0 = not chosen yet
     std::function<void()> changed;
     bool loaded() const { return host.inst != nullptr; }
@@ -75,75 +75,118 @@ public:
     explicit PluginPage (State& s) : st (s)
     {
         styleLabel (title, 20, col::ink, true); title.setText ("Choose a plug-in", dontSendNotification);
-        styleLabel (sub, 13, col::dim); sub.setText ("Installed VST3 plug-ins. Search, pick one, or browse to a .vst3 anywhere.", dontSendNotification);
+        styleLabel (sub, 13, col::dim);
         search.setTextToShowWhenEmpty ("Search", col::dim); centre (search);
         search.onTextChange = [this] { refilter(); };
         list.setModel (this); list.setRowHeight (26);
         browse.onClick = [this] { browseFor(); };
+        backToFiles.onClick = [this] { leaveShell(); };
         styleLabel (info, 13, col::ink); info.setJustificationType (Justification::topLeft);
         for (Component* c : { (Component*) &title, (Component*) &sub, (Component*) &search, (Component*) &list, (Component*) &browse, (Component*) &info }) addAndMakeVisible (c);
+        addChildComponent (backToFiles);
         all = cap::findInstalledVst3();
-        refilter();
+        leaveShell();
     }
     void resized() override
     {
         auto r = getLocalBounds();
         title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (10);
         auto top = r.removeFromTop (30);
-        browse.setBounds (top.removeFromRight (120)); top.removeFromRight (8); search.setBounds (top);
+        browse.setBounds (top.removeFromRight (120)); top.removeFromRight (8);
+        if (backToFiles.isVisible()) { backToFiles.setBounds (top.removeFromLeft (150)); top.removeFromLeft (8); }
+        search.setBounds (top);
         r.removeFromTop (8);
         info.setBounds (r.removeFromBottom (70)); r.removeFromBottom (8);
         list.setBounds (r);
     }
 
 private:
-    int getNumRows() override { return shown.size(); }
+    bool inShell() const { return shellPath.isNotEmpty(); }
+    static bool looksLikeShell (const File& f) { return f.getFileName().startsWithIgnoreCase ("WaveShell"); }
+
+    int getNumRows() override { return inShell() ? (int) shownSubs.size() : shown.size(); }
     void paintListBoxItem (int row, Graphics& g, int w, int h, bool sel) override
     {
-        if (row >= shown.size()) return;
+        if (row >= getNumRows()) return;
         if (sel) { g.setColour (col::acc.withAlpha (0.25f)); g.fillRect (0, 0, w, h); }
+        String left, right;
+        if (inShell()) { const auto& d = subs[(size_t) shownSubs[(size_t) row]]; left = d.name; right = d.manufacturerName + "  " + d.version; }
+        else { left = shown[row].getFileNameWithoutExtension(); right = looksLikeShell (shown[row]) ? "shell: open to pick one of its plug-ins" : shown[row].getParentDirectory().getFullPathName(); }
         g.setColour (col::ink); g.setFont (font (13.5f));
-        g.drawText (shown[row].getFileNameWithoutExtension(), 10, 0, w - 20, h, Justification::centredLeft);
+        g.drawText (left, 10, 0, w - 20, h, Justification::centredLeft);
         g.setColour (col::dim); g.setFont (font (11));
-        g.drawText (shown[row].getParentDirectory().getFullPathName(), w / 2, 0, w / 2 - 10, h, Justification::centredRight);
+        g.drawText (right, w / 2, 0, w / 2 - 10, h, Justification::centredRight);
     }
-    void selectedRowsChanged (int row) override { if (row >= 0 && row < shown.size()) load (shown[row].getFullPathName()); }
+    void selectedRowsChanged (int row) override
+    {
+        if (row < 0 || row >= getNumRows()) return;
+        if (inShell()) load (shellPath, subs[(size_t) shownSubs[(size_t) row]].name);
+        else open (shown[row].getFullPathName());
+    }
 
     void refilter()
     {
-        shown.clear();
-        for (auto& f : all) if (search.isEmpty() || f.getFileName().containsIgnoreCase (search.getText())) shown.add (f);
-        list.updateContent(); list.repaint();
-        if (all.empty()) info.setText ("No VST3 plug-ins found in the standard folders. Use Browse.", dontSendNotification);
+        const auto q = search.getText();
+        if (inShell())
+        {
+            shownSubs.clear();
+            for (size_t i = 0; i < subs.size(); ++i) if (q.isEmpty() || subs[i].name.containsIgnoreCase (q)) shownSubs.push_back ((int) i);
+        }
+        else
+        {
+            shown.clear();
+            for (auto& f : all) if (q.isEmpty() || f.getFileName().containsIgnoreCase (q)) shown.add (f);
+            if (all.empty()) info.setText ("No VST3 plug-ins found in the standard folders. Use Browse.", dontSendNotification);
+        }
+        list.deselectAllRows(); list.updateContent(); list.repaint();
+    }
+    void leaveShell()
+    {
+        shellPath = {}; subs.clear(); shownSubs.clear();
+        sub.setText ("Installed VST3 plug-ins. Search, pick one, or browse to a .vst3 anywhere. Waves plug-ins are inside a WaveShell file: open it, then pick.", dontSendNotification);
+        backToFiles.setVisible (false); search.clear(); refilter(); resized();
     }
     void browseFor()
     {
         chooser = std::make_unique<FileChooser> ("Choose a VST3 plug-in", File(), "*.vst3");
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectDirectories,
-                              [this] (const FileChooser& fc) { if (fc.getResult() != File()) load (fc.getResult().getFullPathName()); });
+                              [this] (const FileChooser& fc) { if (fc.getResult() != File()) open (fc.getResult().getFullPathName()); });
     }
-public:
-    void load (const String& path)
+    // a file: load it directly, or list what's inside when it holds several plug-ins (a shell)
+    void open (const String& path)
     {
-        info.setText ("Loading " + File (path).getFileNameWithoutExtension() + " ...", dontSendNotification);
-        info.setColour (Label::textColourId, col::dim);
-        MessageManager::callAsync ([this, path]   // let the label paint first
+        status ("Scanning " + File (path).getFileNameWithoutExtension() + " ...", col::dim);
+        MessageManager::callAsync ([this, path]
+        {
+            auto types = st.host.typesIn (path);
+            if (types.empty()) { status ("No plug-in found in " + File (path).getFileName() + ". If it's a Waves plug-in, check that it's activated in Waves Central.", col::warn); return; }
+            if (types.size() == 1) { load (path, {}); return; }
+            shellPath = path; subs = types;
+            sub.setText (File (path).getFileNameWithoutExtension() + " holds " + String ((int) subs.size()) + " plug-ins. Search and pick one.", dontSendNotification);
+            backToFiles.setVisible (true); search.clear(); refilter(); resized();
+            status ("Pick a plug-in from " + File (path).getFileNameWithoutExtension() + ".", col::dim);
+        });
+    }
+    void status (const String& t, Colour c) { info.setColour (Label::textColourId, c); info.setText (t, dontSendNotification); }
+public:
+    void load (const String& path, const String& name)
+    {
+        status ("Loading " + (name.isNotEmpty() ? name : File (path).getFileNameWithoutExtension()) + " ...", col::dim);
+        MessageManager::callAsync ([this, path, name]   // let the label paint first
         {
             st.host.release();
             String err;
-            if (st.host.load (path, 48000, 512, false, err))
+            if (st.host.load (path, 48000, 512, false, err, name))
             {
-                st.pluginPath = path;
-                info.setColour (Label::textColourId, col::ink);
-                info.setText (st.host.desc.name + " " + st.host.desc.version + " by " + st.host.desc.manufacturerName + "\n"
-                              + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / " + String (st.host.numOut)
-                              + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", dontSendNotification);
+                st.pluginPath = path; st.pluginName = name;
+                status (st.host.desc.name + " " + st.host.desc.version + " by " + st.host.desc.manufacturerName + "\n"
+                        + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / " + String (st.host.numOut)
+                        + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", col::ink);
             }
             else
             {
-                st.pluginPath = {};
-                info.setColour (Label::textColourId, col::warn);
-                info.setText ("Couldn't load it: " + err, dontSendNotification);
+                st.pluginPath = {}; st.pluginName = {};
+                status ("Couldn't load it: " + err, col::warn);
             }
             if (st.changed) st.changed();
         });
@@ -153,9 +196,12 @@ private:
     Label title, sub, info;
     TextEditor search;
     ListBox list;
-    TextButton browse { "Browse..." };
+    TextButton browse { "Browse..." }, backToFiles { "< All plug-ins" };
     std::vector<File> all;
     Array<File> shown;
+    String shellPath;
+    std::vector<PluginDescription> subs;
+    std::vector<int> shownSubs;
     std::unique_ptr<FileChooser> chooser;
 };
 
@@ -602,7 +648,7 @@ private:
     }
     void onStateChanged()
     {
-        if (lastType != st.type || lastPlugin != st.pluginPath) { controls.rebuild(); lastType = st.type; lastPlugin = st.pluginPath; }
+        if (lastType != st.type || lastPlugin != st.pluginPath + "|" + st.pluginName) { controls.rebuild(); lastType = st.type; lastPlugin = st.pluginPath + "|" + st.pluginName; }
         if (st.loaded() && st.type > 0) render.setDefaultOut (st.host.desc.name, st.type);
         updateEstimate();
     }
@@ -613,7 +659,7 @@ private:
         cap::Job j;
         if (! st.loaded()) { err = "Choose a plug-in first."; return j; }
         if (st.type == 0) { err = "Choose what you're capturing."; return j; }
-        j.plugin = st.pluginPath; j.type = st.type;
+        j.plugin = st.pluginPath; j.pluginName = st.pluginName; j.type = st.type;
         auto* ps = st.params();
         for (auto& row : controls.rows)
         {
@@ -701,7 +747,7 @@ private:
             const auto v = JSON::parse (fc.getResult());
             if (! v.isObject()) return;
             pending = cap::Job::fromVar (v);
-            plugin.load (pending.plugin);
+            plugin.load (pending.plugin, pending.pluginName);
             MessageManager::callAsync ([this] { MessageManager::callAsync ([this] { applyPending(); }); });   // after the plug-in has loaded
         });
     }
@@ -790,7 +836,8 @@ public:
             if (l >= 0 && l + 1 < args.size())
             {
                 cap::Host h; String err;
-                if (h.load (cap::unquote (args[l + 1]), 48000, 512, false, err)) cap::listParams (h); else { cap::say ("Could not load: " + err); rc = 1; }
+                if (h.load (cap::unquote (args[l + 1]), 48000, 512, false, err, l + 2 < args.size() ? cap::unquote (args[l + 2]) : String())) cap::listParams (h);
+                else if (auto t = h.typesIn (cap::unquote (args[l + 1])); t.size() > 1) { for (auto& d : t) cap::say (d.name); rc = 1; } else { cap::say ("Could not load: " + err); rc = 1; }
             }
             else if (i >= 0 && i + 1 < args.size())
             {
