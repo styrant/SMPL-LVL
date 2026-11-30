@@ -2,7 +2,7 @@
 // The command line still works for scripted runs:  smpl-capture --job job.json [out]   |   smpl-capture --list plugin.vst3
 
 #include <juce_gui_extra/juce_gui_extra.h>
-#include "CaptureCore.h"
+#include "CompareCore.h"
 
 using namespace juce;
 
@@ -652,6 +652,289 @@ private:
     String lastOut;
 };
 
+// ======================================================================= step 6: compare
+class CompareRow final : public Component
+{
+public:
+    CompareRow (var refRole, const cap::Capture& A) : role (std::move (refRole)), ref (A)
+    {
+        styleLabel (name, 13, col::ink, true);
+        const auto* vals = role["values"].getArray();
+        name.setText (role["role"].toString().toUpperCase() + "   (reference: " + role["paramName"].toString() + ", " + String (vals ? vals->size() : 0) + " values)", dontSendNotification);
+        mode.addItemList ({ "Same displayed number", "Same knob position", "Spread over a range" }, 1);
+        mode.setSelectedId (1, dontSendNotification);
+        flip.setButtonText ("flip sign");
+        from.setTextToShowWhenEmpty ("from", col::dim); to.setTextToShowWhenEmpty ("to", col::dim);
+        centre (from); centre (to);
+        styleLabel (preview, 11.5f, col::dim);
+        for (Component* c : std::initializer_list<Component*> { &name, &param, &mode, &flip, &from, &to, &preview }) addAndMakeVisible (c);
+        auto upd = [this] { update(); };
+        param.onChange = upd; mode.onChange = upd; flip.onClick = upd; from.onTextChange = upd; to.onTextChange = upd;
+    }
+    void setParams (const Array<AudioProcessorParameter*>* p)
+    {
+        ps = p; param.clear (dontSendNotification);
+        param.addItem ("choose the matching parameter", 1);
+        if (ps) for (int i = 0; i < ps->size(); ++i) param.addItem (String (i) + "   " + (*ps)[i]->getName (60), i + 2);
+        param.setSelectedId (1, dontSendNotification);
+        // guess: same name
+        if (ps) for (int i = 0; i < ps->size(); ++i) if ((*ps)[i]->getName (100).equalsIgnoreCase (role["paramName"].toString())) param.setSelectedId (i + 2, dontSendNotification);
+        update();
+    }
+    bool mapping (cap::RoleMap& m, std::vector<float>& vals) const
+    {
+        const int i = param.getSelectedId() - 2;
+        if (ps == nullptr || i < 0 || i >= ps->size()) return false;
+        m.key = role["role"].toString(); m.param = i; m.paramName = (*ps)[i]->getName (100);
+        m.mode = (cap::MapMode) (mode.getSelectedId() - 1); m.flip = flip.getToggleState(); m.from = from.getText(); m.to = to.getText();
+        vals = cap::mapValues (role, ref, m, (*ps)[i]);
+        return ! vals.empty();
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (0, 4);
+        name.setBounds (r.removeFromTop (20));
+        auto row = r.removeFromTop (26);
+        param.setBounds (row.removeFromLeft (row.getWidth() * 2 / 5)); row.removeFromLeft (8);
+        mode.setBounds (row.removeFromLeft (190)); row.removeFromLeft (8);
+        flip.setBounds (row.removeFromLeft (90)); row.removeFromLeft (4);
+        from.setBounds (row.removeFromLeft (row.getWidth() / 2 - 4)); row.removeFromLeft (8); to.setBounds (row);
+        preview.setBounds (r);
+    }
+    void paint (Graphics& g) override { g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1); }
+private:
+    void update()
+    {
+        const bool range = mode.getSelectedId() == 3;
+        from.setVisible (range); to.setVisible (range); flip.setVisible (mode.getSelectedId() == 1);
+        cap::RoleMap m; std::vector<float> v;
+        if (! mapping (m, v)) { preview.setText ("Pick the candidate's matching parameter.", dontSendNotification); return; }
+        auto* p = (*ps)[m.param];
+        StringArray pairs;
+        const auto* vals = role["values"].getArray();
+        for (size_t k = 0; k < v.size(); k += std::max<size_t> (1, v.size() / 5))
+        {
+            String rt;
+            for (auto& t : ref.takes) { const var pv = t["params"][Identifier (m.key)]; if (std::abs ((double) pv["norm"] - (double) (*vals)[(int) k]) < 1e-5) { rt = pv["text"].toString(); break; } }
+            pairs.add (rt + " -> " + cap::valueText (p, v[k]));
+        }
+        preview.setText (pairs.joinIntoString ("   |   "), dontSendNotification);
+    }
+    var role;
+    const cap::Capture& ref;
+    const Array<AudioProcessorParameter*>* ps = nullptr;
+    Label name, preview;
+    ComboBox param, mode;
+    ToggleButton flip;
+    TextEditor from, to;
+};
+
+class CompareThread final : public Thread
+{
+public:
+    CompareThread() : Thread ("smpl-capture compare") {}
+    std::function<int()> work;
+    std::atomic<int> result { -1 };
+    void run() override { result = work ? work() : 1; }
+};
+
+class ComparePage final : public Component, private Timer
+{
+public:
+    ComparePage()
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Compare two plug-ins", dontSendNotification);
+        styleLabel (sub, 13, col::dim); sub.setJustificationType (Justification::topLeft);
+        sub.setText ("Pick a reference capture (the sound you're matching). Then render a candidate plug-in on the same test signals, pointing each stepped control at its match, or pick a second capture made from the same test signals.", dontSendNotification);
+        for (auto* l : { &lRef, &lCand, &lStems }) styleLabel (*l, 13, col::dim);
+        lRef.setText ("Reference", dontSendNotification); lCand.setText ("Candidate", dontSendNotification); lStems.setText ("Stems folder", dontSendNotification);
+        styleLabel (refInfo, 12, col::ink);
+        for (auto* t : { &refPath, &candPath, &stems }) centre (*t);
+        refPath.setTextToShowWhenEmpty ("capture folder", col::dim); candPath.setTextToShowWhenEmpty ("second capture folder", col::dim);
+        stems.setTextToShowWhenEmpty ("only if the reference used vocal stems", col::dim);
+        candPlugin.setTextWhenNothingSelected ("choose a plug-in");
+        candMode.addItemList ({ "Render a plug-in now", "Use an existing capture" }, 1);
+        candMode.setSelectedId (1, dontSendNotification);
+        candMode.onChange = [this] { layoutMode(); };
+        candPlugin.onChange = [this] { loadCandidate(); };
+        browseRef.onClick = [this] { pick (refPath, true); };
+        browseCand.onClick = [this] { pick (candPath, false); };
+        browseStems.onClick = [this] { pick (stems, false); };
+        showUi.onClick = [this] { openWindow(); };
+        go.setColour (TextButton::buttonColourId, col::acc); go.setColour (TextButton::textColourOffId, col::onAcc);
+        go.onClick = [this] { start(); };
+        openReport.setEnabled (false);
+        openReport.onClick = [this] { outDir.getChildFile ("compare.html").startAsProcess(); };
+        log.setMultiLine (true); log.setReadOnly (true); log.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 12.5f, Font::plain)));
+        rowsView.setViewedComponent (&rowsInner, false); rowsView.setScrollBarsShown (true, false);
+        for (Component* c : std::initializer_list<Component*> { &title, &sub, &lRef, &refPath, &browseRef, &refInfo, &lCand, &candMode, &candPlugin, &showUi, &candPath, &browseCand,
+                                                                &rowsView, &go, &openReport, &log })
+            addAndMakeVisible (c);
+        refPath.onReturnKey = [this] { loadRef(); };
+        refPath.onFocusLost = [this] { loadRef(); };
+        cache.load();
+        for (auto& d : cache.effects()) { effects.add (d); candPlugin.addItem (d.name + "   (" + d.manufacturerName + ")", effects.size()); }
+        layoutMode();
+    }
+    ~ComparePage() override { if (thread) thread->stopThread (60000); closeWindow(); candHost.release(); }
+    bool busy() const { return thread != nullptr && thread->isThreadRunning(); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (38)); r.removeFromTop (8);
+        auto row = [&] (Label& l) { auto x = r.removeFromTop (30); l.setBounds (x.removeFromLeft (100)); r.removeFromTop (6); return x; };
+        { auto x = row (lRef); browseRef.setBounds (x.removeFromRight (100)); x.removeFromRight (8); refPath.setBounds (x); }
+        refInfo.setBounds (r.removeFromTop (20).withTrimmedLeft (100)); r.removeFromTop (6);
+        { auto x = row (lCand); candMode.setBounds (x.removeFromLeft (210)); x.removeFromLeft (8);
+          if (candMode.getSelectedId() == 1) { showUi.setBounds (x.removeFromRight (170)); x.removeFromRight (8); candPlugin.setBounds (x); }
+          else { browseCand.setBounds (x.removeFromRight (100)); x.removeFromRight (8); candPath.setBounds (x); } }
+        auto b = r.removeFromBottom (36);
+        go.setBounds (b.removeFromLeft (160)); b.removeFromLeft (8); openReport.setBounds (b.removeFromLeft (140));
+        r.removeFromBottom (8);
+        log.setBounds (r.removeFromBottom (jmax (120, r.getHeight() / 2 - 20))); r.removeFromBottom (8);
+        rowsView.setBounds (r);
+        const int w = r.getWidth() - 12; int y = 0;
+        for (auto& c : rows) { c->setBounds (0, y, w, 78); y += 78; }
+        rowsInner.setSize (w, y);
+    }
+
+private:
+    void layoutMode()
+    {
+        const bool render = candMode.getSelectedId() == 1;
+        candPlugin.setVisible (render); showUi.setVisible (render); rowsView.setVisible (render);
+        candPath.setVisible (! render); browseCand.setVisible (! render);
+        resized();
+    }
+    void pick (TextEditor& t, bool isRef)
+    {
+        chooser = std::make_unique<FileChooser> ("Choose a folder", File (t.getText()));
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                              [this, &t, isRef] (const FileChooser& fc) { if (fc.getResult() != File()) { t.setText (fc.getResult().getFullPathName()); if (isRef) loadRef(); } });
+    }
+    void loadRef()
+    {
+        if (refPath.isEmpty() || File (refPath.getText()) == ref.dir) return;
+        ref = cap::Capture();
+        rows.clear();
+        if (! ref.load (File (refPath.getText().trim())))
+        { refInfo.setColour (Label::textColourId, col::warn); refInfo.setText (ref.error, dontSendNotification); resized(); return; }
+        refInfo.setColour (Label::textColourId, col::ink);
+        refInfo.setText (ref.pluginName() + ", " + ref.type() + " capture, " + String ((int) ref.takes.size()) + " takes", dontSendNotification);
+        for (auto& rr : ref.steppedRoles()) { rows.push_back (std::make_unique<CompareRow> (rr, ref)); rowsInner.addAndMakeVisible (*rows.back()); }
+        if (candHost.inst) for (auto& c : rows) c->setParams (&candHost.params());
+        resized();
+    }
+    void loadCandidate()
+    {
+        const int i = candPlugin.getSelectedId() - 1;
+        if (i < 0 || i >= effects.size()) return;
+        closeWindow(); candHost.release();
+        String err;
+        if (! candHost.loadDesc (effects[i], 48000, 512, false, err)) { append ("Couldn't load the candidate: " + err); return; }
+        for (auto& c : rows) c->setParams (&candHost.params());
+    }
+    void openWindow()
+    {
+        if (candHost.inst == nullptr) return;
+        if (window == nullptr) { window = std::make_unique<PluginWindow> (*candHost.inst); window->onClose = [this] { MessageManager::callAsync ([this] { closeWindow(); }); }; }
+        window->toFront (true);
+    }
+    void closeWindow() { window.reset(); }
+    void append (const String& s) { log.moveCaretToEnd(); log.insertTextAtCaret (s + "\n"); }
+
+    void start()
+    {
+        if (busy()) return;
+        log.clear(); openReport.setEnabled (false);
+        if (ref.takes.empty()) { append ("Choose the reference capture first."); return; }
+        const bool render = candMode.getSelectedId() == 1;
+        cap::Job jb;
+        std::vector<cap::ComparePair> pairs;
+        File candDir;
+        if (render)
+        {
+            const int pi = candPlugin.getSelectedId() - 1;
+            if (pi < 0 || candHost.inst == nullptr) { append ("Choose the candidate plug-in."); return; }
+            jb = cap::Job::fromVar (ref.job);
+            const auto& d = effects[pi];
+            jb.plugin = d.fileOrIdentifier; jb.pluginName = d.name; jb.pluginId = d.createIdentifierString();
+            { MemoryBlock mb; candHost.inst->getStateInformation (mb); jb.pluginState = mb.toBase64Encoding(); }
+            jb.roles.clear();
+            for (auto& c : rows)
+            {
+                cap::RoleMap m; std::vector<float> v;
+                if (! c->mapping (m, v)) { append ("Match every stepped control to a candidate parameter (or the takes can't be paired)."); return; }
+                cap::RoleSel rs; rs.key = m.key; rs.label = m.key.toUpperCase(); rs.param = m.param; rs.paramName = m.paramName; rs.values = v;
+                for (auto& rr : ref.steppedRoles()) if (rr["role"].toString() == m.key) rs.sweep = (bool) rr["sweep"];
+                jb.roles.push_back (rs);
+            }
+            jb.stimulusFrom = ref.dir.getFullPathName();   // replay the reference's own test signal (any tool version, stems included)
+            jb.stems = {};
+            jb.rates = { (double) ref.manifest["host"]["sample_rate"] };
+            candDir = ref.dir.getSiblingFile (File::createLegalFileName (ref.dir.getFileName() + " vs " + d.name));
+            jb.out = candDir.getFullPathName();
+            for (auto& t : ref.takes) pairs.push_back ({ t["take"].toString(), t["take"].toString() });
+        }
+        else
+        {
+            candDir = File (candPath.getText().trim());
+            cap::Capture B;
+            if (! B.load (candDir)) { append (B.error); return; }
+            if (B.takes.size() != ref.takes.size()) { append ("The two captures have different numbers of takes; they're paired in order, so they must match."); return; }
+            for (size_t i = 0; i < ref.takes.size(); ++i) pairs.push_back ({ ref.takes[i]["take"].toString(), B.takes[i]["take"].toString() });
+        }
+        outDir = render ? candDir.getChildFile ("compare") : ref.dir.getSiblingFile (File::createLegalFileName (ref.dir.getFileName() + " vs " + candDir.getFileName()));
+        closeWindow();
+        SafePointer<ComparePage> self (this);
+        cap::gLog = [self] (const String& s) { MessageManager::callAsync ([self, s] { if (self != nullptr) self->append (s); }); };
+        cap::gProgress = nullptr; cap::gCancel = false;
+        const cap::Capture A = ref;
+        const File od = outDir;
+        thread = std::make_unique<CompareThread>();
+        thread->work = [render, jb, A, candDir, pairs, od]
+        {
+            if (render && cap::runJob (jb) != 0) return 1;
+            cap::Capture B;
+            if (! B.load (candDir)) { cap::say (B.error); return 1; }
+            String err;
+            const auto summary = cap::compareCaptures (A, B, pairs, od, err);
+            if (err.isNotEmpty()) { cap::say ("Can't compare: " + err); return 1; }
+            cap::say ("\n" + summary + "\nSaved " + od.getChildFile ("compare.json").getFullPathName());
+            return 0;
+        };
+        thread->startThread();
+        go.setEnabled (false);
+        append (render ? "Rendering the candidate on the reference's test signals, then comparing..." : "Comparing...");
+        startTimerHz (5);
+    }
+    void timerCallback() override
+    {
+        if (thread == nullptr || thread->isThreadRunning()) return;
+        stopTimer();
+        cap::gLog = nullptr;
+        go.setEnabled (true);
+        openReport.setEnabled (thread->result == 0 && outDir.getChildFile ("compare.html").existsAsFile());
+    }
+
+    cap::Capture ref;
+    cap::Host candHost;
+    cap::PluginCache cache;
+    Array<PluginDescription> effects;
+    std::unique_ptr<PluginWindow> window;
+    std::vector<std::unique_ptr<CompareRow>> rows;
+    Label title, sub, lRef, lCand, lStems, refInfo;
+    TextEditor refPath, candPath, stems, log;
+    ComboBox candMode, candPlugin;
+    TextButton browseRef { "Browse..." }, browseCand { "Browse..." }, browseStems { "Browse..." }, showUi { "Open plug-in window" }, go { "Compare" }, openReport { "Open report" };
+    Viewport rowsView;
+    Component rowsInner;
+    std::unique_ptr<CompareThread> thread;
+    std::unique_ptr<FileChooser> chooser;
+    File outDir;
+};
+
 // ======================================================================= main window
 class Main final : public Component
 {
@@ -660,8 +943,8 @@ public:
     {
         st.changed = [this] { onStateChanged(); };
         st.windowClosed = [this] { controls.refreshLabels(); updateEstimate(); };
-        static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run" };
-        for (int i = 0; i < 5; ++i)
+        static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run", "6   Compare" };
+        for (int i = 0; i < 6; ++i)
         {
             steps[i].setButtonText (names[i]);
             steps[i].setClickingTogglesState (false);
@@ -673,7 +956,7 @@ public:
         addAndMakeVisible (back); addAndMakeVisible (next);
         styleLabel (status, 12, col::warn);
         addAndMakeVisible (status);
-        pages = { &plugin, &type, &controls, &render, &runP };
+        pages = { &plugin, &type, &controls, &render, &runP, &compare };
         for (auto* p : pages) addChildComponent (p);
         controls.onChange = [this] { updateEstimate(); };
         render.onChange = [this] { updateEstimate(); };
@@ -718,12 +1001,13 @@ public:
 private:
     void show (int i)
     {
-        i = jlimit (0, 4, i);
+        i = jlimit (0, 5, i);
+        if (i == 5) { status.setText ({}, dontSendNotification); page = 5; for (int k = 0; k < 6; ++k) { pages[(size_t) k]->setVisible (k == 5); steps[k].setToggleState (k == 5, dontSendNotification); } back.setEnabled (false); next.setVisible (false); return; }
         if (i > 0 && ! st.loaded()) { status.setText ("Choose a plug-in first.", dontSendNotification); i = 0; }
         else if (i > 1 && st.type == 0) { status.setText ("Choose what you're capturing.", dontSendNotification); i = 1; }
         else status.setText ({}, dontSendNotification);
         page = i;
-        for (int k = 0; k < 5; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); }
+        for (int k = 0; k < 6; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); }
         back.setEnabled (i > 0 && ! runP.busy()); next.setVisible (i < 4);
         if (i == 4) runP.summary.setText (describe(), dontSendNotification);
         updateEstimate();
@@ -873,8 +1157,9 @@ private:
     ControlsPage controls { st };
     RenderPage render { st };
     RunPage runP { st };
+    ComparePage compare;
     std::vector<Component*> pages;
-    TextButton steps[5], back { "Back" }, next { "Next" };
+    TextButton steps[6], back { "Back" }, next { "Next" };
     Label status;
     int page = 0, lastType = -1;
     String lastPlugin;
@@ -917,6 +1202,22 @@ public:
             setApplicationReturnValue (cap::scanOneFile (args[sc + 1], File (args[sc + 2])));
             quit();
             return;
+        }
+        if (const int ci = args.indexOf ("--compare"); ci >= 0 && ci + 2 < args.size())   // --compare <reference> <candidate> [out]: pair takes in order
+        {
+            cap::Capture A, B; String err; int rc = 0;
+            if (! A.load (File (cap::unquote (args[ci + 1])))) { cap::say (A.error); rc = 1; }
+            else if (! B.load (File (cap::unquote (args[ci + 2])))) { cap::say (B.error); rc = 1; }
+            else if (A.takes.size() != B.takes.size()) { cap::say ("different numbers of takes"); rc = 1; }
+            else
+            {
+                std::vector<cap::ComparePair> pairs;
+                for (size_t i = 0; i < A.takes.size(); ++i) pairs.push_back ({ A.takes[i]["take"].toString(), B.takes[i]["take"].toString() });
+                const File out = ci + 3 < args.size() ? File (cap::unquote (args[ci + 3])) : B.dir.getChildFile ("compare");
+                const auto sum = cap::compareCaptures (A, B, pairs, out, err);
+                if (err.isNotEmpty()) { cap::say ("Can't compare: " + err); rc = 1; } else cap::say (sum);
+            }
+            setApplicationReturnValue (rc); quit(); return;
         }
         if (args.contains ("--job") || args.contains ("--list"))
         {

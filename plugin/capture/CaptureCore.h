@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.4.0";
+static constexpr const char* kToolVersion = "0.5.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -117,7 +117,7 @@ struct RoleSel
 
 struct Job
 {
-    String plugin, pluginName, pluginId, pluginState;   // pluginState: the plug-in's full state (base64) set in its own window   // pluginId: identifier from the plug-in scan (preferred)   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
+    String plugin, pluginName, pluginId, pluginState, stimulusFrom;   // stimulusFrom: replay another capture's test signal   // pluginState: the plug-in's full state (base64) set in its own window   // pluginId: identifier from the plug-in scan (preferred)   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
     int type = other;
     std::vector<RoleSel> roles;
     String strategy = "grid";   // grid | random | oneAtATime
@@ -135,6 +135,7 @@ struct Job
         if (pluginName.isNotEmpty()) o->setProperty ("pluginName", pluginName);
         if (pluginId.isNotEmpty()) o->setProperty ("pluginId", pluginId);
         if (pluginState.isNotEmpty()) o->setProperty ("pluginState", pluginState);
+        if (stimulusFrom.isNotEmpty()) o->setProperty ("stimulusFrom", stimulusFrom);
         o->setProperty ("type", typeName (type));
         Array<var> rs;
         for (auto& r : roles)
@@ -163,6 +164,7 @@ struct Job
         j.pluginName = v["pluginName"].toString();
         j.pluginId = v["pluginId"].toString();
         j.pluginState = v["pluginState"].toString();
+        j.stimulusFrom = v["stimulusFrom"].toString();
         const auto t = v["type"].toString();
         j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
         if (auto* rs = v["roles"].getArray())
@@ -893,6 +895,55 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
     return s;
 }
 
+// replay another capture's test signal: its input audio and segment layout (so captures from any tool version compare)
+static std::vector<float> loadMono (const File& f)
+{
+    AudioFormatManager afm; afm.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> rd (afm.createReaderFor (f));
+    if (rd == nullptr) return {};
+    AudioBuffer<float> b (1, (int) rd->lengthInSamples);
+    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, false);
+    return std::vector<float> (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples());
+}
+
+static bool loadStimFrom (const File& dir, Stim& st, String& err)
+{
+    st.x = loadMono (dir.getChildFile ("input.flac"));
+    if (st.x.empty()) { err = "no input.flac in " + dir.getFullPathName(); return false; }
+    // undo the clip-safe FLAC scaling if it was applied (inputs are normally <= 0 dBFS, so this is rare)
+    StringArray lines; lines.addLines (dir.getChildFile ("segments.jsonl").loadFileAsString());
+    String firstTake;
+    for (auto& l : lines)
+    {
+        const auto v = JSON::parse (l);
+        if (! v.isObject()) continue;
+        if (firstTake.isEmpty()) firstTake = v["take"].toString();
+        if (v["take"].toString() != firstTake) break;
+        Seg g;
+        g.id = v["segment"].toString(); g.kind = v["kind"].toString();
+        g.start = (int64) v["start"]; g.len = (int64) v["length"];
+        g.aStart = (int64) v["analysis_start"]; g.aLen = (int64) v["analysis_length"];
+        g.freq = (double) v["freq_hz"]; g.freq2 = (double) v["freq2_hz"]; g.level = (double) v["level_db"];
+        g.file = v["stem"].toString(); g.variant = v["variant"].toString();
+        g.stimSplit = v["stimulus_split"].toString().isEmpty() ? String ("train") : v["stimulus_split"].toString();
+        if (g.kind == "step_response")   // edges: found in the signal (first sample above / below the mid level)
+        {
+            g.high = (double) v["m"]["high_db"];
+            const double thr = std::pow (10.0, (g.level + g.high) / 40);
+            int64 i = g.start;
+            while (i < g.start + g.len && std::abs (st.x[(size_t) i]) < thr) ++i;
+            g.tUp = i;
+            const int64 per = (int64) (st.sr / std::max (20.0, g.freq)) + 2;   // a quiet stretch longer than one cycle = the drop
+            int64 quiet = 0;
+            for (; i < g.start + g.len; ++i) { if (std::abs (st.x[(size_t) i]) < thr) { if (++quiet > per) break; } else quiet = 0; }
+            g.tDown = i - quiet;
+        }
+        st.segs.push_back (g);
+    }
+    if (st.segs.empty()) { err = "no segments in " + dir.getFullPathName(); return false; }
+    return true;
+}
+
 // programme-like signal for parameter sweeps: pink noise at changing levels (or the stems)
 static Stim makeSweepStim (double sr, int seed, double sec, const std::vector<std::pair<String, std::vector<float>>>& stems)
 {
@@ -1343,8 +1394,15 @@ static int runJob (Job job)
             }
         }
 
-        const auto stems = loadStems (job.stems, sr, 60);
-        const auto stim = makeBattery (job.type, sr, job.seed, stems);
+        const auto stems = job.stimulusFrom.isEmpty() ? loadStems (job.stems, sr, 60) : std::vector<std::pair<String, std::vector<float>>> {};
+        Stim stim (sr, job.seed);
+        if (job.stimulusFrom.isNotEmpty())
+        {
+            String serr;
+            if (! loadStimFrom (File (job.stimulusFrom), stim, serr)) { say ("Could not reuse the test signal: " + serr); return 1; }
+            say ("Replaying the test signal of " + File (job.stimulusFrom).getFileName());
+        }
+        else stim = makeBattery (job.type, sr, job.seed, stems);
         const int64 N = (int64) stim.x.size();
 
         // ---- parameter combinations
@@ -1511,13 +1569,20 @@ static int runJob (Job job)
         int sweepsDone = 0;
         if (job.sweeps)
         {
-            const auto ps2 = makeSweepStim (sr, job.seed, 30.0, stems);
-            const int64 n = (int64) ps2.x.size();
             for (size_t i = 0; i < job.roles.size(); ++i)
             {
                 auto& r = job.roles[i];
                 if (! r.sweep || choiceCount (ps[r.param]) > 0) continue;
-                const float lo = *std::min_element (r.values.begin(), r.values.end()), hi = *std::max_element (r.values.begin(), r.values.end());
+                Stim ps2 (sr, job.seed);
+                if (job.stimulusFrom.isNotEmpty())   // the reference's own sweep input for this role
+                {
+                    ps2.x = loadMono (File (job.stimulusFrom).getChildFile ("takes/sweep_" + r.key + "_input.flac"));
+                    if (ps2.x.empty()) continue;
+                    ps2.addSeg ("program", 0, ps2.now());
+                }
+                else ps2 = makeSweepStim (sr, job.seed, 30.0, stems);
+                const int64 n = (int64) ps2.x.size();
+                const float lo = r.values.front(), hi = r.values.back();   // first -> last value, so paired captures sweep in step
                 std::vector<float> curve ((size_t) n);
                 for (int64 k = 0; k < n; ++k) { const double u = (double) k / (double) n; curve[(size_t) k] = (float) (lo + (hi - lo) * (u < 0.5 ? 2 * u : 2 - 2 * u)); }
                 const String name = "sweep_" + r.key;

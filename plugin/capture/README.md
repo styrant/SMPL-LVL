@@ -18,11 +18,33 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
 4. **Render:** how to step through the settings, sweeps, stems, sample rates and output folder. You can also save or load a setup here.
 5. **Run:** start the capture, with a progress bar and log. When it finishes, the report opens.
 
+6. **Compare:** score how closely one plug-in matches another.
+   - **Reference:** pick a capture folder, for example the plug-in you're trying to match.
+   - **Candidate:** either render a plug-in now, or pick a second capture made from the same test signal.
+     - **Rendering:** the candidate replays the reference's own test signal, so captures from any version of this tool compare, stems included. Its *Open plug-in window* button sets the candidate's starting point.
+     - **Matching controls:** for every control the reference stepped, choose the candidate's matching parameter and how values carry over:
+       - *same displayed number*, with an optional sign flip (−36 dB ↔ 36),
+       - *same knob position*,
+       - *spread over a range* you set.
+
+       A preview shows the value pairs.
+   - **Output:**
+     - `compare.json`, a small file with every number below.
+     - `compare.html`, a report page.
+     - A summary on screen:
+       - gain difference overall and per test signal (average, 95% and 99%, and % of time over 1 dB),
+       - static curve,
+       - release times,
+       - distortion and H2/H3 (saturation),
+       - frequency response,
+       - null and loudness on real material.
+
 It still works from a terminal for scripted runs:
 
 ```
 smpl-capture --job job.json [out]   re-run a saved setup
 smpl-capture --list "Plugin.vst3"   print the plug-in's parameters
+smpl-capture --compare <reference> <candidate> [out]   compare two captures (takes paired in order)
 ```
 
 The steps in more detail:
