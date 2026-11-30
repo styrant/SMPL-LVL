@@ -106,6 +106,8 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
     std::map<String, Pct> envKind;
     std::vector<double> nulls;
     Array<var> perTake;
+    struct Moment { double score; String a, b, kind, seg, setting; int64 frame; };
+    std::vector<Moment> moments;
 
     for (auto& pr : pairs)
     {
@@ -128,6 +130,13 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
                     const double d = gb[(size_t) i] - ga[(size_t) i];
                     envAll.add (d); envKind[kind].add (d); envTake.add (d);
                 }
+            // worst moments: 200 ms windows, every 50 ms
+            for (int64 w0 = a0; w0 + 200 <= a1 && w0 + 200 <= (int64) std::min (ga.size(), gb.size()); w0 += 50)
+            {
+                double e = 0; int c = 0;
+                for (int64 i = w0; i < w0 + 200; ++i) if (std::isfinite (ga[(size_t) i]) && std::isfinite (gb[(size_t) i])) { const double d = gb[(size_t) i] - ga[(size_t) i]; e += d * d; ++c; }
+                if (c > 100) moments.push_back ({ std::sqrt (e / c), pr.a, pr.b, kind, x["segment"].toString(), {}, w0 });
+            }
             const auto& mx = x["m"]; const auto& my = y["m"];
             if (kind.startsWith ("static_step") && ! mx["out_level_db"].isVoid() && ! my["out_level_db"].isVoid()) staticErr.add ((double) my["out_level_db"] - (double) mx["out_level_db"]);
             if (kind == "step_response")
@@ -174,6 +183,57 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
         perTake.add (var (o));
     }
     if (envAll.n() == 0) { err = "nothing to compare: check the take pairing"; return {}; }
+    std::sort (moments.begin(), moments.end(), [] (auto& p, auto& q) { return p.score > q.score; });
+    std::vector<Moment> top;
+    for (auto& mo : moments)
+    {
+        if (top.size() >= 10) break;
+        if (std::any_of (top.begin(), top.end(), [&] (auto& t) { return t.seg == mo.seg && std::abs (t.frame - mo.frame) < 1500; })) continue;   // one entry per moment (its worst setting)
+        top.push_back (mo);
+    }
+    Array<var> worst;
+    String worstSvg;
+    const double frSr = (double) A.manifest["host"]["sample_rate"] / 1000.0;
+    for (auto& mo : top)
+    {
+        const var ta = A.take (mo.a), tb = B.take (mo.b);
+        const auto ga = readNpy (A.dir.getChildFile (ta["gain_env"].toString())), gb = readNpy (B.dir.getChildFile (tb["gain_env"].toString()));
+        String setting; if (auto* d = ta["params"].getDynamicObject()) for (auto& kv : d->getProperties()) setting << kv.name.toString() << " " << kv.value["text"].toString() << " ";
+        const int64 f0 = std::max<int64> (0, mo.frame - 400), f1 = std::min<int64> ((int64) std::min (ga.size(), gb.size()), mo.frame + 800);
+        Array<var> tr, tc;
+        double lo = 1e9, hi = -1e9;
+        for (int64 i = f0; i < f1; i += 5)
+        {
+            tr.add (std::isfinite (ga[(size_t) i]) ? num (ga[(size_t) i], 2) : var()); tc.add (std::isfinite (gb[(size_t) i]) ? num (gb[(size_t) i], 2) : var());
+            for (double v : { (double) ga[(size_t) i], (double) gb[(size_t) i] }) if (std::isfinite (v)) { lo = std::min (lo, v); hi = std::max (hi, v); }
+        }
+        auto* o = new DynamicObject();
+        o->setProperty ("take", mo.a); o->setProperty ("setting", setting.trim()); o->setProperty ("test", mo.kind); o->setProperty ("segment", mo.seg);
+        o->setProperty ("time_s", num ((double) mo.frame / 1000.0, 3)); o->setProperty ("rms_diff_db", num (mo.score, 2));
+        o->setProperty ("trace_start_s", num ((double) f0 / 1000.0, 3)); o->setProperty ("trace_step_ms", 5);
+        o->setProperty ("reference_gain_db", tr); o->setProperty ("candidate_gain_db", tc);
+        worst.add (var (o));
+        // small plot: reference (light) vs candidate (accent), the 200 ms window shaded
+        if (hi < lo) { lo = -1; hi = 1; }
+        if (hi - lo < 6) { const double c = (hi + lo) / 2; lo = c - 3; hi = c + 3; }
+        const int W = 520, H = 150, n = tr.size();
+        auto X = [&] (int i) { return 40 + (W - 50) * (double) i / std::max (1, n - 1); };
+        auto Y = [&] (double v) { return 12 + (H - 30) * (1 - (v - lo) / (hi - lo)); };
+        String svg; svg << "<svg viewBox='0 0 " << W << " " << H << "' class='plot'>";
+        const double wx0 = X ((int) ((mo.frame - f0) / 5)), wx1 = X ((int) ((mo.frame + 200 - f0) / 5));
+        svg << "<rect x='" << wx0 << "' y='12' width='" << (wx1 - wx0) << "' height='" << (H - 30) << "' fill='#ff4f6d22'/>";
+        for (double v : { lo, (lo + hi) / 2, hi }) svg << "<text x='34' y='" << Y (v) + 4 << "' class='a' text-anchor='end'>" << String (v, 1) << "</text>";
+        auto line = [&] (const Array<var>& t, const char* col)
+        {
+            String pts; for (int i = 0; i < n; ++i) if (! t[i].isVoid()) pts << String (X (i), 1) << "," << String (Y ((double) t[i]), 1) << " ";
+            svg << "<polyline fill='none' stroke='" << col << "' stroke-width='1.6' points='" << pts << "'/>";
+        };
+        line (tr, "#c9cbd3"); line (tc, "#ff4f6d");
+        svg << "<text x='40' y='" << H - 4 << "' class='a'>" << String ((double) f0 / 1000.0, 2) << " s</text><text x='" << W - 10 << "' y='" << H - 4 << "' class='a' text-anchor='end'>" << String ((double) f1 / 1000.0, 2) << " s</text></svg>";
+        worstSvg << "<div class='wm'><div class='k'>" << mo.kind << " &middot; " << setting.trim() << " &middot; at " << String ((double) mo.frame / 1000.0, 2) << " s &middot; "
+                 << String (mo.score, 2) << " dB rms</div>" << svg << "</div>";
+    }
+    ignoreUnused (frSr);
 
     // ---- summary
     auto* r = new DynamicObject();
@@ -205,6 +265,9 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
         r->setProperty ("material_loudness_db", stat (loudErr));
     }
     r->setProperty ("takes", perTake);
+    r->setProperty ("worst_moments", worst);
+    if (A.job["context"].toString().isNotEmpty()) r->setProperty ("reference_context", A.job["context"]);
+    if (B.job["context"].toString().isNotEmpty()) r->setProperty ("candidate_context", B.job["context"]);
     outDir.getChildFile ("compare.json").replaceWithText (JSON::toString (var (r)));
 
     String s;
@@ -225,8 +288,8 @@ static String compareCaptures (const Capture& A, const Capture& B, const std::ve
     String h;
     h << "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Capture comparison</title><style>"
          ":root{--bg:#16171b;--ink:#e8e8ec;--dim:#8b8d96;--edge:#2b2d34;--acc:#ff4f6d}body{background:var(--bg);color:var(--ink);font:14px system-ui;margin:24px auto;max-width:1100px;padding:0 16px}"
-         "pre{background:#0e0f12;border:1px solid var(--edge);border-radius:8px;padding:14px;white-space:pre-wrap}table{border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid var(--edge);padding:4px 8px;text-align:left}th{color:var(--dim);font-weight:500}</style>";
-    h << "<h1 style='font-size:20px'>" << B.pluginName() << " vs " << A.pluginName() << "</h1><pre>" << s << "</pre><h2 style='font-size:15px'>Per setting</h2><table><tr><th>reference</th><th>candidate</th><th>gain avg dB</th><th>gain 99% dB</th><th>null dB</th></tr>";
+         "pre{background:#0e0f12;border:1px solid var(--edge);border-radius:8px;padding:14px;white-space:pre-wrap}.plot{width:100%;max-width:520px;background:#0e0f12;border:1px solid var(--edge);border-radius:8px}.plot .a{fill:var(--dim);font-size:10px}.wm{display:inline-block;margin:6px 10px 10px 0;vertical-align:top}.k{color:var(--dim);font-size:12px;margin-bottom:4px}table{border-collapse:collapse;font-size:12px}td,th{border-bottom:1px solid var(--edge);padding:4px 8px;text-align:left}th{color:var(--dim);font-weight:500}</style>";
+    h << "<h1 style='font-size:20px'>" << B.pluginName() << " vs " << A.pluginName() << "</h1><pre>" << s << "</pre><h2 style='font-size:15px'>Worst moments</h2><p class='k'>The 10 stretches where the two differ most: gain over time, reference grey, candidate red, the scored 200 ms shaded.</p>" << worstSvg << "<h2 style='font-size:15px'>Per setting</h2><table><tr><th>reference</th><th>candidate</th><th>gain avg dB</th><th>gain 99% dB</th><th>null dB</th></tr>";
     for (auto& t : perTake)
     {
         auto txt = [] (const var& p) { String o; if (auto* d = p.getDynamicObject()) for (auto& kv : d->getProperties()) o << kv.name.toString() << " " << kv.value["text"].toString() << "  "; return o.trim(); };

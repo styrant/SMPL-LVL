@@ -12,6 +12,7 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
    - **Crash protection:** each file is scanned in a separate helper process, so a plug-in that crashes is listed as failed instead of closing the app.
    - **Buttons:** *Rescan all* starts over and retries failed files; *Add file...* scans a `.vst3` from anywhere.
    - **Saved setups:** a setup remembers the plug-in by its scan ID, and falls back to its name if an update moves the file.
+   - **Context (step 4):** an optional note saved with the capture, for example what the plug-in is, what you set in its window, or what to listen for. It's especially useful for the "Other" type.
    - **Plug-in window:** click *Open plug-in window* to use the plug-in's own interface. Load a preset or set anything you like, then close it. The plug-in's complete state is saved with the capture, and every take starts from it, including settings that have no parameter. Only the controls you pick in step 3 are changed on top of it.
 2. **Type:** Compression / dynamics, Saturation / tone, or Other.
 3. **Controls:** for each role, choose the plug-in parameter and the values to capture. Below that, set any other parameters you want held fixed.
@@ -39,12 +40,17 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
        - frequency response,
        - null and loudness on real material.
 
+**Export analysis pack (step 5):** once a capture finishes, this makes a small zip to send for analysis. It holds the settings, measurements, the 1 ms gain envelopes, the test signal and any compare results. That's typically about 10% of the full folder; for example, 153 MB becomes 15 MB. Tick *include take audio* for the full set.
+
+**Worst moments (Compare report):** the 10 places where the two plug-ins differ most, each with a plot of reference vs candidate gain around it.
+
 It still works from a terminal for scripted runs:
 
 ```
 smpl-capture --job job.json [out]   re-run a saved setup
 smpl-capture --list "Plugin.vst3"   print the plug-in's parameters
 smpl-capture --compare <reference> <candidate> [out]   compare two captures (takes paired in order)
+smpl-capture --pack <capture folder> [--full]          make an analysis pack zip
 ```
 
 The steps in more detail:

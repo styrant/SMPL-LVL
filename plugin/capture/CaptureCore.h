@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.5.0";
+static constexpr const char* kToolVersion = "0.6.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -125,6 +125,7 @@ struct Job
     std::vector<double> rates { 48000.0 };
     String stems, out;
     bool sweeps = true, realtime = false, npy = false;
+    String context;   // free text from the user: what the plug-in is, how it's set, what to look for
     double settleSec = 2.0;
 
     var toVar() const
@@ -154,6 +155,7 @@ struct Job
         o->setProperty ("stems", stems); o->setProperty ("out", out);
         o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
         o->setProperty ("settleSec", settleSec);
+        if (context.isNotEmpty()) o->setProperty ("context", context);
         return var (o);
     }
 
@@ -183,6 +185,7 @@ struct Job
         if (v.hasProperty ("sweeps")) j.sweeps = (bool) v["sweeps"];
         j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"];
         if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
+        j.context = v["context"].toString();
         return j;
     }
 };
@@ -1629,6 +1632,7 @@ static int runJob (Job job)
         m->setProperty ("host", var (hs));
         m->setProperty ("capture_type", typeName (job.type));
         m->setProperty ("strategy", job.strategy);
+        if (job.context.isNotEmpty()) m->setProperty ("context", job.context);
         m->setProperty ("job", job.toVar());
         Array<var> allp;
         for (int i = 0; i < ps.size(); ++i)
@@ -1741,4 +1745,26 @@ static int runJob (Job job)
     return 0;
 }
 
+
+// ======================================================================= analysis pack
+// A small zip for sending a capture off for analysis: everything except the per-take audio (optional).
+static File writeAnalysisPack (const File& dir, bool withAudio, String& err)
+{
+    if (! dir.getChildFile ("manifest.json").existsAsFile()) { err = "not a capture folder: " + dir.getFullPathName(); return {}; }
+    ZipFile::Builder zb;
+    const String root = dir.getFileName() + "/";
+    auto add = [&] (const File& f) { if (f.existsAsFile()) zb.addFile (f, 9, root + f.getRelativePathFrom (dir).replaceCharacter ('\\', '/')); };
+    for (auto name : { "manifest.json", "job.json", "segments.jsonl", "takes.jsonl", "report.html", "input.flac", "context.txt" }) add (dir.getChildFile (name));
+    for (auto& f : dir.getChildFile ("env").findChildFiles (File::findFiles, false, "*.npy")) add (f);
+    for (auto& f : dir.getChildFile ("takes").findChildFiles (File::findFiles, false, "sweep_*_input.flac;sweep_*_param.npy")) add (f);
+    for (auto& f : dir.getChildFile ("compare").findChildFiles (File::findFiles, false, "*")) add (f);
+    if (withAudio) for (auto& f : dir.getChildFile ("takes").findChildFiles (File::findFiles, false, "*.flac")) if (! f.getFileName().startsWith ("sweep_")) add (f);
+    const File out = dir.getSiblingFile (dir.getFileName() + (withAudio ? " (full pack).zip" : " (analysis pack).zip"));
+    out.deleteFile();
+    FileOutputStream os (out);
+    if (! os.openedOk()) { err = "can't write " + out.getFullPathName(); return {}; }
+    double prog = 0;
+    if (! zb.writeToStream (os, &prog)) { err = "zip failed"; return {}; }
+    return out;
+}
 } // namespace cap

@@ -505,10 +505,14 @@ public:
         sweeps.setToggleState (true, dontSendNotification);
         npy.setButtonText ("Also write float32 .npy audio");
         realtime.setButtonText ("Render in real-time mode (for plug-ins that behave differently offline)");
+        styleLabel (lContext, 13, col::dim); lContext.setText ("Context", dontSendNotification);
+        context.setMultiLine (true, true); context.setReturnKeyStartsNewLine (true); context.setFont (font (13.5f));
+        context.setTextToShowWhenEmpty ("Optional: anything useful about this plug-in or capture. What it does, how its controls behave, "
+                                        "what you set in its window, what you're trying to match or listen for.", col::dim);
         browseStems.onClick = [this] { pickFolder (stems); };
         browseOut.onClick = [this] { pickFolder (out); outEdited = true; };
         for (Component* c : std::initializer_list<Component*> { &title, &lStrategy, &strategy, &lRandom, &randomN, &estimate, &sweeps, &lStems, &stems, &browseStems,
-                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &saveJob, &loadJob })
+                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &saveJob, &loadJob, &lContext, &context })
             addAndMakeVisible (c);
     }
     void resized() override
@@ -524,6 +528,8 @@ public:
         { auto x = row (lOut); browseOut.setBounds (x.removeFromRight (100)); x.removeFromRight (8); out.setBounds (x); }
         npy.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
         realtime.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        r.removeFromTop (10);
+        { auto x = r.removeFromTop (jmax (60, r.getHeight() - 52)); lContext.setBounds (x.removeFromLeft (120).withHeight (30)); context.setBounds (x); }
         auto b = r.removeFromBottom (32);
         loadJob.setBounds (b.removeFromRight (150)); b.removeFromRight (8); saveJob.setBounds (b.removeFromRight (150));
     }
@@ -540,6 +546,8 @@ public:
     ComboBox strategy;
     TextEditor randomN, stems, rates, out;
     TextButton browseStems { "Browse..." }, browseOut { "Browse..." }, saveJob { "Save setup..." }, loadJob { "Load setup..." };
+    Label lContext;
+    TextEditor context;
     ToggleButton sweeps, npy, realtime;
     bool outEdited = false;
     std::function<void()> onChange;
@@ -578,7 +586,16 @@ public:
         cancel.onClick = [] { cap::gCancel = true; };
         openReport.onClick = [this] { reportFile().startAsProcess(); };
         openFolder.onClick = [this] { File (lastOut).startAsProcess(); };
-        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder }) addAndMakeVisible (c);
+        pack.setEnabled (false);
+        pack.setTooltip ("A small zip to send for analysis: settings, measurements, 1 ms gain envelopes and the test signal");
+        pack.onClick = [this]
+        {
+            String err;
+            const auto z = cap::writeAnalysisPack (File (lastOut), packAudio.getToggleState(), err);
+            if (z == File()) append ("Couldn't make the pack: " + err);
+            else { append ("Analysis pack: " + z.getFullPathName() + "  (" + File::descriptionOfSizeInBytes (z.getSize()) + ")"); z.revealToUser(); }
+        };
+        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder, &pack, &packAudio }) addAndMakeVisible (c);
     }
     ~RunPage() override { stopRender(); }
 
@@ -592,6 +609,7 @@ public:
         openFolder.setBounds (b.removeFromRight (120)); b.removeFromRight (8); openReport.setBounds (b.removeFromRight (130));
         r.removeFromTop (10);
         bar.setBounds (r.removeFromTop (20)); r.removeFromTop (10);
+        { auto p = r.removeFromBottom (32); pack.setBounds (p.removeFromLeft (190)); p.removeFromLeft (10); packAudio.setBounds (p.removeFromLeft (200)); r.removeFromBottom (8); }
         log.setBounds (r);
     }
 
@@ -638,13 +656,15 @@ private:
             append (res == 0 ? "\nFinished." : res == 2 ? "\nStopped." : "\nFailed (see above).");
             start.setEnabled (true); cancel.setEnabled (false);
             openReport.setEnabled (reportFile().existsAsFile()); openFolder.setEnabled (File (lastOut).isDirectory());
+            pack.setEnabled (File (lastOut).getChildFile ("manifest.json").existsAsFile());
             if (onBusy) onBusy (false);
             if (res == 0 && reportFile().existsAsFile()) reportFile().startAsProcess();
         }
     }
     State& st;
     Label title;
-    TextButton cancel { "Cancel" }, openReport { "Open report" }, openFolder { "Open folder" };
+    TextButton cancel { "Cancel" }, openReport { "Open report" }, openFolder { "Open folder" }, pack { "Export analysis pack" };
+    ToggleButton packAudio { "include take audio" };
     double progress = 0;
     ProgressBar bar { progress };
     TextEditor log;
@@ -1049,6 +1069,7 @@ private:
         j.sweeps = render.sweeps.getToggleState();
         j.npy = render.npy.getToggleState();
         j.realtime = render.realtime.getToggleState();
+        j.context = render.context.getText().trim();
         j.stems = render.stems.getText().trim();
         if (j.stems.isNotEmpty() && ! File (j.stems).isDirectory()) { err = "The stems folder doesn't exist."; return j; }
         j.rates.clear();
@@ -1143,6 +1164,7 @@ private:
         render.sweeps.setToggleState (pending.sweeps, dontSendNotification);
         render.npy.setToggleState (pending.npy, dontSendNotification);
         render.realtime.setToggleState (pending.realtime, dontSendNotification);
+        render.context.setText (pending.context);
         render.stems.setText (pending.stems);
         StringArray rs; for (auto x : pending.rates) rs.add (String ((int) x));
         render.rates.setText (rs.joinIntoString (", "));
@@ -1218,6 +1240,12 @@ public:
                 if (err.isNotEmpty()) { cap::say ("Can't compare: " + err); rc = 1; } else cap::say (sum);
             }
             setApplicationReturnValue (rc); quit(); return;
+        }
+        if (const int pi = args.indexOf ("--pack"); pi >= 0 && pi + 1 < args.size())   // --pack <capture folder> [--full]
+        {
+            String err; const auto z = cap::writeAnalysisPack (File (cap::unquote (args[pi + 1])), args.contains ("--full"), err);
+            cap::say (z == File() ? "Couldn't make the pack: " + err : z.getFullPathName() + "  (" + File::descriptionOfSizeInBytes (z.getSize()) + ")");
+            setApplicationReturnValue (z == File() ? 1 : 0); quit(); return;
         }
         if (args.contains ("--job") || args.contains ("--list"))
         {
