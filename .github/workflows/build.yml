@@ -84,8 +84,16 @@ jobs:
           & $iscc /Qp "/DAppVersion=$ver" "/DSourceDir=$pwd\build\SMPL_VOX_artefacts\Release\VST3" installer\smpl_vox.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "build\SMPL_VOX_artefacts\Release\VST3\SMPL VOX.vst3" -DestinationPath "installer\output\SMPL-VOX-$ver-Windows-VST3.zip"
-          Compress-Archive -Path "build\smpl_capture_artefacts\Release\smpl-capture.exe","plugin\capture\README.md" -DestinationPath "installer\output\SMPL-Capture-$ver-Windows.zip"
           Get-ChildItem installer\output
+
+      - name: Upload capture tool (private build artifact, not part of the release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: smpl-capture-Windows
+          path: |
+            build/smpl_capture_artefacts/Release/smpl-capture.exe
+            plugin/capture/README.md
+          retention-days: 30
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
@@ -107,7 +115,6 @@ jobs:
 
           **Install:** run \`SMPL-VOX-$VERSION-Windows-Setup.exe\`. It installs \`SMPL VOX.vst3\` to \`C:\\Program Files\\Common Files\\VST3\` (and removes the old \`SMPL-LVL.vst3\` if present). Then rescan plugins in your DAW.
           **Manual install:** unzip \`SMPL-VOX-$VERSION-Windows-VST3.zip\` into that folder.
-          **Capture tool:** \`SMPL-Capture-$VERSION-Windows.zip\` has \`smpl-capture.exe\` (test signals through any VST3, rendered to FLAC with measurements). Run it from a terminal; see the README inside.
 
           The installer is not code-signed yet, so Windows SmartScreen may warn: choose *More info* > *Run anyway*."
 
