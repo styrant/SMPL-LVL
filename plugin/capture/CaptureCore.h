@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.3.0";
+static constexpr const char* kToolVersion = "0.4.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -117,7 +117,7 @@ struct RoleSel
 
 struct Job
 {
-    String plugin, pluginName, pluginId;   // pluginId: identifier from the plug-in scan (preferred)   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
+    String plugin, pluginName, pluginId, pluginState;   // pluginState: the plug-in's full state (base64) set in its own window   // pluginId: identifier from the plug-in scan (preferred)   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
     int type = other;
     std::vector<RoleSel> roles;
     String strategy = "grid";   // grid | random | oneAtATime
@@ -134,6 +134,7 @@ struct Job
         o->setProperty ("plugin", plugin);
         if (pluginName.isNotEmpty()) o->setProperty ("pluginName", pluginName);
         if (pluginId.isNotEmpty()) o->setProperty ("pluginId", pluginId);
+        if (pluginState.isNotEmpty()) o->setProperty ("pluginState", pluginState);
         o->setProperty ("type", typeName (type));
         Array<var> rs;
         for (auto& r : roles)
@@ -161,6 +162,7 @@ struct Job
         j.plugin = v["plugin"].toString();
         j.pluginName = v["pluginName"].toString();
         j.pluginId = v["pluginId"].toString();
+        j.pluginState = v["pluginState"].toString();
         const auto t = v["type"].toString();
         j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
         if (auto* rs = v["roles"].getArray())
@@ -574,7 +576,7 @@ struct Seg
     int64 aStart = 0, aLen = 0;        // analysis window (absolute)
     double freq = 0, freq2 = 0, level = 0, high = 0;
     int64 tUp = 0, tDown = 0;          // step-response edges (absolute)
-    String stimSplit = "train", file;
+    String stimSplit = "train", file, variant;
 };
 
 struct Stim
@@ -736,6 +738,7 @@ struct Stim
             x.push_back ((float) (w * v[(size_t) i] * std::pow (10.0, L / 20)));
         }
         auto& g = addSeg ("bursts", s, len); g.level = L; g.freq = 1.0 / (onSec + offSec);
+        g.variant = "on " + String (roundToInt (onSec * 1000)) + " ms, off " + String (roundToInt (offSec * 1000)) + " ms";
     }
     // kick-like hits: decaying 55 Hz sine plus a short click, peak level L
     void transients (double L, double everySec, double sec)
@@ -752,6 +755,37 @@ struct Stim
         }
         for (auto y : v) x.push_back ((float) (y / pk * std::pow (10.0, L / 20)));
         auto& g = addSeg ("transients", s, len); g.level = L; g.freq = 1.0 / everySec;
+    }
+    // same RMS, different peakiness: separates peak, true-peak and RMS detection
+    void crestSet (double Lrms, double sec)
+    {
+        const int64 len = smp (sec), fade = smp (0.01);
+        auto make = [&] (int kind)
+        {
+            std::vector<double> v ((size_t) len);
+            if (kind == 0) for (int64 i = 0; i < len; ++i) v[(size_t) i] = std::sin (2 * kPi * 1000 * (double) i / sr);
+            else if (kind == 1)   // band-limited square, 200 Hz
+                for (int64 i = 0; i < len; ++i) { double y = 0; for (int h = 1; h * 200 < std::min (12000.0, sr * 0.45); h += 2) y += std::sin (2 * kPi * 200 * h * (double) i / sr) / h; v[(size_t) i] = y; }
+            else
+            {
+                auto p = pink (len);
+                for (int64 i = 0; i < len; ++i) v[(size_t) i] = kind == 3 ? std::clamp ((double) p[(size_t) i], -1.4, 1.4) : (double) p[(size_t) i];   // 3: clipped noise
+            }
+            double e = 0; for (auto y : v) e += y * y;
+            const double g = std::pow (10.0, Lrms / 20) / std::sqrt (e / (double) len);
+            for (auto& y : v) y *= g;
+            return v;
+        };
+        static const char* names[] = { "sine", "square", "pink", "clipped_pink" };
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto v = make (k);
+            const auto s0 = now();
+            for (int64 i = 0; i < len; ++i) { const double w = i < fade ? (double) i / fade : i > len - fade ? (double) (len - i) / fade : 1.0; x.push_back ((float) (v[(size_t) i] * w)); }
+            auto& g = addSeg ("crest", s0, len); g.level = Lrms; g.variant = names[k];
+            g.aStart = s0 + smp (0.7); g.aLen = len - smp (0.8);
+        }
+        phase = 0;
     }
     void stem (const std::vector<float>& v, const String& name, const String& split)
     {
@@ -813,6 +847,12 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         for (double L : { -36.0, -24.0, -12.0 }) s.pinkLevel (L, 2.0);
         // release vs. how long the compression was held (program-dependent release): -40 -> -6 dBFS for 50 ms ... 5 s
         for (double hold : { 0.05, 0.2, 1.5, 5.0 }) { s.silence (0.5); s.stepResponse (1000, -40, -6, 1.5, hold, 4.0); }
+        // release vs. size of the drop: -6 dBFS held 1.5 s, then down by 3 / 6 / 12 / 24 dB
+        for (double drop : { 3.0, 6.0, 12.0, 24.0 }) { s.silence (0.5); s.stepResponse (1000, -6 - drop, -6, 1.0, 1.5, 4.0); }
+        // detector type: same RMS, different crest factor
+        s.silence (0.5); s.crestSet (-18, 2.0);
+        // burst timing grid: on 10 / 50 / 200 ms x off 20 / 150 / 500 ms
+        for (double on : { 0.01, 0.05, 0.2 }) for (double off : { 0.02, 0.15, 0.5 }) { s.silence (0.3); s.bursts (-12, on, off, 2.0); }
     }
     else if (type == saturation)
     {
@@ -1281,6 +1321,16 @@ static int runJob (Job job)
             if (d != nullptr) ok = h.loadDesc (*d, sr, job.block, job.realtime, err);
         }
         if (! ok && ! h.load (job.plugin, sr, job.block, job.realtime, err, job.pluginName)) { say ("Could not load the plug-in: " + err); return 1; }
+        if (job.pluginState.isNotEmpty())   // the starting point the user set up in the plug-in's own window
+        {
+            MemoryBlock mb;
+            if (mb.fromBase64Encoding (job.pluginState))
+            {
+                auto apply = [&] { h.inst->setStateInformation (mb.getData(), (int) mb.getSize()); };
+                if (MessageManager::getInstance()->isThisTheMessageThread()) apply(); else MessageManager::callSync (apply);
+            }
+            say ("Restored the plug-in's saved starting state.");
+        }
         const auto& ps = h.params();
         for (auto& r : job.roles)
         {
@@ -1436,6 +1486,7 @@ static int runJob (Job job)
                 if (sg.freq2 > 0) row->setProperty ("freq2_hz", sg.freq2);
                 row->setProperty ("level_db", num (sg.level, 2));
                 if (sg.file.isNotEmpty()) row->setProperty ("stem", sg.file);
+                if (sg.variant.isNotEmpty()) row->setProperty ("variant", sg.variant);
                 row->setProperty ("take_split", sp);
                 row->setProperty ("stimulus_split", sg.stimSplit);
                 const auto m = measureSeg (sg, st.x, y, genv, sr);

@@ -12,6 +12,7 @@ Double-click **smpl-capture.exe**. The window walks through five steps:
    - **Crash protection:** each file is scanned in a separate helper process, so a plug-in that crashes is listed as failed instead of closing the app.
    - **Buttons:** *Rescan all* starts over and retries failed files; *Add file...* scans a `.vst3` from anywhere.
    - **Saved setups:** a setup remembers the plug-in by its scan ID, and falls back to its name if an update moves the file.
+   - **Plug-in window:** click *Open plug-in window* to use the plug-in's own interface. Load a preset or set anything you like, then close it. The plug-in's complete state is saved with the capture, and every take starts from it, including settings that have no parameter. Only the controls you pick in step 3 are changed on top of it.
 2. **Type:** Compression / dynamics, Saturation / tone, or Other.
 3. **Controls:** for each role, choose the plug-in parameter and the values to capture. Below that, set any other parameters you want held fixed.
 4. **Render:** how to step through the settings, sweeps, stems, sample rates and output folder. You can also save or load a setup here.
@@ -63,6 +64,10 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 - Noise bursts (program-dependent release).
 - Kick-like transients.
 - Pink noise at three levels.
+- Release vs. hold time: −40 → −6 dBFS held 50 ms, 200 ms, 1.5 s and 5 s.
+- Release vs. drop size: −6 dBFS held 1.5 s, then down by 3, 6, 12 and 24 dB.
+- Detector type: sine, square, pink and clipped noise at the same RMS (−18 dBFS). This separates peak, true-peak and RMS detection.
+- Burst timing grid: noise bursts 10, 50 and 200 ms long, with gaps of 20, 150 and 500 ms.
 
 **Saturation / tone**
 - Tones at 100 Hz, 300 Hz, 1 kHz and 3 kHz, at seven levels each (harmonics 2–10, THD, even/odd balance).

@@ -57,9 +57,50 @@ static void styleLabel (Label& l, float size, Colour c, bool bold = false)
     l.setMinimumHorizontalScale (1.0f);   // wrap instead of squashing
 }
 
+// ======================================================================= the plug-in's own window
+class PluginWindow final : public DocumentWindow
+{
+public:
+    explicit PluginWindow (AudioProcessor& p) : DocumentWindow (p.getName() + "  (set your starting point, then close)", col::bg, DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
+        if (ed == nullptr) ed = new GenericAudioProcessorEditor (p);
+        setContentOwned (ed, true);
+        setResizable (ed->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+        toFront (true);
+    }
+    std::function<void()> onClose;
+    void closeButtonPressed() override { if (onClose) onClose(); }
+};
+
 // ======================================================================= shared state
 struct State
 {
+    std::unique_ptr<PluginWindow> window;
+    std::function<void()> windowClosed;
+    void openWindow()
+    {
+        if (host.inst == nullptr) return;
+        if (window != nullptr) { window->toFront (true); return; }
+        window = std::make_unique<PluginWindow> (*host.inst);
+        window->onClose = [this] { MessageManager::callAsync ([this] { closeWindow(); }); };
+    }
+    void closeWindow()
+    {
+        const bool was = window != nullptr;
+        window.reset();
+        if (was && windowClosed) windowClosed();
+    }
+    // the plug-in's full state: every take starts from it (covers settings that have no parameter)
+    String stateBase64()
+    {
+        if (host.inst == nullptr) return {};
+        MemoryBlock mb; host.inst->getStateInformation (mb);
+        return mb.toBase64Encoding();
+    }
     cap::Host host;               // the plug-in as loaded for the UI (parameter names, value text)
     String pluginPath, pluginName, pluginId;   // pluginName: the plug-in inside a shell file (Waves)
     int type = 0;                 // 0 = not chosen yet
@@ -86,6 +127,8 @@ public:
         styleLabel (scanText, 12, col::dim);
         styleLabel (failedText, 12, col::warn);
         for (Component* c : std::initializer_list<Component*> { &title, &sub, &search, &list, &addFile, &rescan, &info, &scanText, &bar, &failedText }) addAndMakeVisible (c);
+        addChildComponent (showUi);
+        showUi.onClick = [this] { st.openWindow(); };
         cache.load();
         refilter();
         const bool first = ! cap::PluginCache::exists();
@@ -101,7 +144,9 @@ public:
         rescan.setBounds (top.removeFromRight (110)); top.removeFromRight (8);
         addFile.setBounds (top.removeFromRight (110)); top.removeFromRight (8); search.setBounds (top);
         r.removeFromTop (8);
-        info.setBounds (r.removeFromBottom (40));
+        auto bottom = r.removeFromBottom (40);
+        showUi.setBounds (bottom.removeFromRight (170).withSizeKeepingCentre (170, 30)); bottom.removeFromRight (8);
+        info.setBounds (bottom);
         failedText.setBounds (r.removeFromBottom (20));
         auto sc = r.removeFromBottom (24);
         bar.setBounds (sc.removeFromRight (220).reduced (0, 4)); sc.removeFromRight (10); scanText.setBounds (sc);
@@ -199,11 +244,13 @@ private:
         status ("Loading " + d.name + " ...", col::dim);
         MessageManager::callAsync ([this, d]   // let the label paint first
         {
+            st.closeWindow();
             st.host.release();
             String err;
             if (st.host.loadDesc (d, 48000, 512, false, err))
             {
                 st.pluginPath = d.fileOrIdentifier; st.pluginName = d.name; st.pluginId = d.createIdentifierString();
+                showUi.setVisible (true);
                 status (d.name + " " + d.version + " by " + d.manufacturerName + "\n"
                         + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / " + String (st.host.numOut)
                         + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", col::ink);
@@ -211,6 +258,7 @@ private:
             else
             {
                 st.pluginPath = {}; st.pluginName = {}; st.pluginId = {};
+                showUi.setVisible (false);
                 status ("Couldn't load it: " + err + (d.manufacturerName.containsIgnoreCase ("waves") ? "  (check it's activated in Waves Central)" : ""), col::warn);
             }
             if (st.changed) st.changed();
@@ -226,7 +274,7 @@ private:
     TextEditor search;
     ListBox list;
     ProgressBar bar { progress };
-    TextButton addFile { "Add file..." }, rescan { "Rescan all" };
+    TextButton addFile { "Add file..." }, rescan { "Rescan all" }, showUi { "Open plug-in window" };
     Array<PluginDescription> all, shown;
     std::unique_ptr<FileChooser> chooser;
     TooltipWindow tips { this };
@@ -315,6 +363,7 @@ public:
         values.clear(); update();
     }
     int paramIndex() const { return param.getSelectedId() - 2; }
+    void refreshKeepingChoice() { const int id = param.getSelectedId(); const auto v = values.getText(); refill(); param.setSelectedId (id, dontSendNotification); values.setText (v, false); update(); }
     void setParam (int idx, const String& vals) { param.setSelectedId (idx + 2, dontSendNotification); values.setText (vals, false); update(); }
     bool resolve (std::vector<float>& out) const
     {
@@ -379,11 +428,14 @@ public:
     {
         styleLabel (title, 20, col::ink, true); title.setText ("Point to the controls", dontSendNotification);
         styleLabel (sub, 13, col::dim);
-        sub.setText ("Pick the parameter for each role (skip what the plug-in doesn't have). Values: n=5 even steps, -30 dB, -20, -10 in the plug-in's units, fixed -6, norm: 0, .5, 1, or all / choice names for switches.", dontSendNotification);
+        sub.setText ("Set your starting point in the plug-in window first (presets, any setting): every take starts from it. Then pick the parameter for each role. Values: n=5, -30 dB, -20, -10, fixed -6, norm: 0, .5, 1, or all / choice names.", dontSendNotification);
         sub.setJustificationType (Justification::topLeft);
-        addAndMakeVisible (title); addAndMakeVisible (sub); addAndMakeVisible (view);
+        addAndMakeVisible (title); addAndMakeVisible (sub); addAndMakeVisible (view); addAndMakeVisible (showUi);
+        showUi.onClick = [this] { st.openWindow(); };
         view.setViewedComponent (&inner, false); view.setScrollBarsShown (true, false);
     }
+    // after the plug-in window closes: show the new current values, keep the choices
+    void refreshLabels() { for (auto& r : rows) r->refreshKeepingChoice(); }
     void rebuild()
     {
         rows.clear();
@@ -398,7 +450,8 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (38)); r.removeFromTop (6);
+        { auto t = r.removeFromTop (30); showUi.setBounds (t.removeFromRight (170)); title.setBounds (t); }
+        sub.setBounds (r.removeFromTop (38)); r.removeFromTop (6);
         view.setBounds (r);
         const int w = r.getWidth() - 12;
         int y = 0;
@@ -411,6 +464,7 @@ public:
     }
     std::vector<std::unique_ptr<RoleRow>> rows;
     std::function<void()> onChange;
+    TextButton showUi { "Open plug-in window" };
 private:
     struct Inner final : Component
     {
@@ -605,6 +659,7 @@ public:
     Main()
     {
         st.changed = [this] { onStateChanged(); };
+        st.windowClosed = [this] { controls.refreshLabels(); updateEstimate(); };
         static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run" };
         for (int i = 0; i < 5; ++i)
         {
@@ -624,12 +679,12 @@ public:
         render.onChange = [this] { updateEstimate(); };
         render.saveJob.onClick = [this] { saveJob(); };
         render.loadJob.onClick = [this] { loadJob(); };
-        runP.start.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } runP.begin (j); };
+        runP.start.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } st.closeWindow(); runP.begin (j); };
         runP.onBusy = [this] (bool b) { for (auto& s : steps) s.setEnabled (! b); back.setEnabled (! b && page > 0); };
         setSize (980, 680);
         show (0);
     }
-    ~Main() override { runP.stopRender(); }
+    ~Main() override { runP.stopRender(); st.closeWindow(); }
 
     bool canClose()
     {
@@ -687,6 +742,7 @@ private:
         if (! st.loaded()) { err = "Choose a plug-in first."; return j; }
         if (st.type == 0) { err = "Choose what you're capturing."; return j; }
         j.plugin = st.pluginPath; j.pluginName = st.pluginName; j.pluginId = st.pluginId; j.type = st.type;
+        j.pluginState = st.stateBase64();
         auto* ps = st.params();
         for (auto& row : controls.rows)
         {
