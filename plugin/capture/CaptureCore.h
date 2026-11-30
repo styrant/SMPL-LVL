@@ -33,7 +33,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.2.0";
+static constexpr const char* kToolVersion = "0.3.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -811,6 +811,8 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.transients (-6, 0.5, 3.0);
         s.silence (0.5);
         for (double L : { -36.0, -24.0, -12.0 }) s.pinkLevel (L, 2.0);
+        // release vs. how long the compression was held (program-dependent release): -40 -> -6 dBFS for 50 ms ... 5 s
+        for (double hold : { 0.05, 0.2, 1.5, 5.0 }) { s.silence (0.5); s.stepResponse (1000, -40, -6, 1.5, hold, 4.0); }
     }
     else if (type == saturation)
     {
@@ -1099,6 +1101,7 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
         edgeTimes (*o, "release", genv, dn, end, gHigh, gEnd);
         o->setProperty ("release_incomplete", std::isfinite (gEnd) && std::isfinite (gPrev) && std::abs (gEnd - gPrev) > 0.3);
         o->setProperty ("high_db", sg.high);
+        o->setProperty ("hold_ms", num ((double) (sg.tDown - sg.tUp) * 1000.0 / sr, 0));
     }
     else if (k == "sweep" || k == "pink" || k == "stem" || k == "program")
     {
