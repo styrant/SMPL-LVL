@@ -1,0 +1,824 @@
+// SMPL Capture: GUI front end. Five steps: plug-in, capture type, controls, render settings, run.
+// The command line still works for scripted runs:  smpl-capture --job job.json [out]   |   smpl-capture --list plugin.vst3
+
+#include <juce_gui_extra/juce_gui_extra.h>
+#include "CaptureCore.h"
+
+using namespace juce;
+
+namespace capui
+{
+// ======================================================================= look
+namespace col
+{
+    const Colour bg (0xff16171b), panel (0xff1d1f24), well (0xff121316), edge (0xff2b2d34), ink (0xffe8e8ec), dim (0xff8b8d96),
+                 acc (0xffff4f6d), onAcc (0xff1b0a0f), warn (0xffffcf5a), ok (0xff6fd08c);
+}
+
+static Font font (float s, bool bold = false) { return Font (FontOptions (s, bold ? Font::bold : Font::plain)); }
+static void centre (TextEditor& t) { t.setJustification (Justification::centredLeft); t.setIndents (8, 0); t.setFont (font (13.5f)); }
+
+struct Look final : LookAndFeel_V4
+{
+    Look()
+    {
+        setColourScheme ({ col::bg, col::panel, col::panel, col::edge, col::ink, col::acc, Colours::white, col::acc, col::ink });
+        setColour (TextEditor::backgroundColourId, col::well);
+        setColour (TextEditor::outlineColourId, col::edge);
+        setColour (TextEditor::focusedOutlineColourId, col::acc);
+        setColour (ComboBox::backgroundColourId, col::well);
+        setColour (ComboBox::outlineColourId, col::edge);
+        setColour (ListBox::backgroundColourId, col::well);
+        setColour (ListBox::outlineColourId, col::edge);
+        setColour (TextButton::buttonColourId, col::panel.brighter (0.06f));
+        setColour (TextButton::buttonOnColourId, col::acc);
+        setColour (TextButton::textColourOnId, col::onAcc);
+        setColour (ProgressBar::foregroundColourId, col::acc);
+        setColour (ProgressBar::backgroundColourId, col::well);
+        setColour (ToggleButton::tickColourId, col::acc);
+        setColour (ScrollBar::thumbColourId, col::edge.brighter (0.2f));
+    }
+    Font getTextButtonFont (TextButton&, int h) override { return Font (FontOptions (jmin (14.0f, h * 0.5f), Font::bold)); }
+    void drawButtonBackground (Graphics& g, Button& b, const Colour& c, bool over, bool down) override
+    {
+        auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+        auto fill = b.getToggleState() ? findColour (TextButton::buttonOnColourId) : c;
+        if (! b.isEnabled()) fill = fill.withAlpha (0.4f);
+        else if (down) fill = fill.brighter (0.15f); else if (over) fill = fill.brighter (0.08f);
+        g.setColour (fill); g.fillRoundedRectangle (r, 6);
+        g.setColour (b.getToggleState() ? fill : col::edge); g.drawRoundedRectangle (r, 6, 1);
+    }
+};
+
+
+static void styleLabel (Label& l, float size, Colour c, bool bold = false)
+{
+    l.setFont (font (size, bold)); l.setColour (Label::textColourId, c); l.setJustificationType (Justification::centredLeft);
+    l.setMinimumHorizontalScale (1.0f);   // wrap instead of squashing
+}
+
+// ======================================================================= shared state
+struct State
+{
+    cap::Host host;               // the plug-in as loaded for the UI (parameter names, value text)
+    String pluginPath;
+    int type = 0;                 // 0 = not chosen yet
+    std::function<void()> changed;
+    bool loaded() const { return host.inst != nullptr; }
+    const Array<AudioProcessorParameter*>* params() const { return loaded() ? &host.params() : nullptr; }
+};
+
+// ======================================================================= step 1: plug-in
+class PluginPage final : public Component, private ListBoxModel
+{
+public:
+    explicit PluginPage (State& s) : st (s)
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Choose a plug-in", dontSendNotification);
+        styleLabel (sub, 13, col::dim); sub.setText ("Installed VST3 plug-ins. Search, pick one, or browse to a .vst3 anywhere.", dontSendNotification);
+        search.setTextToShowWhenEmpty ("Search", col::dim); centre (search);
+        search.onTextChange = [this] { refilter(); };
+        list.setModel (this); list.setRowHeight (26);
+        browse.onClick = [this] { browseFor(); };
+        styleLabel (info, 13, col::ink); info.setJustificationType (Justification::topLeft);
+        for (Component* c : { (Component*) &title, (Component*) &sub, (Component*) &search, (Component*) &list, (Component*) &browse, (Component*) &info }) addAndMakeVisible (c);
+        all = cap::findInstalledVst3();
+        refilter();
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (10);
+        auto top = r.removeFromTop (30);
+        browse.setBounds (top.removeFromRight (120)); top.removeFromRight (8); search.setBounds (top);
+        r.removeFromTop (8);
+        info.setBounds (r.removeFromBottom (70)); r.removeFromBottom (8);
+        list.setBounds (r);
+    }
+
+private:
+    int getNumRows() override { return shown.size(); }
+    void paintListBoxItem (int row, Graphics& g, int w, int h, bool sel) override
+    {
+        if (row >= shown.size()) return;
+        if (sel) { g.setColour (col::acc.withAlpha (0.25f)); g.fillRect (0, 0, w, h); }
+        g.setColour (col::ink); g.setFont (font (13.5f));
+        g.drawText (shown[row].getFileNameWithoutExtension(), 10, 0, w - 20, h, Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (font (11));
+        g.drawText (shown[row].getParentDirectory().getFullPathName(), w / 2, 0, w / 2 - 10, h, Justification::centredRight);
+    }
+    void selectedRowsChanged (int row) override { if (row >= 0 && row < shown.size()) load (shown[row].getFullPathName()); }
+
+    void refilter()
+    {
+        shown.clear();
+        for (auto& f : all) if (search.isEmpty() || f.getFileName().containsIgnoreCase (search.getText())) shown.add (f);
+        list.updateContent(); list.repaint();
+        if (all.empty()) info.setText ("No VST3 plug-ins found in the standard folders. Use Browse.", dontSendNotification);
+    }
+    void browseFor()
+    {
+        chooser = std::make_unique<FileChooser> ("Choose a VST3 plug-in", File(), "*.vst3");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectDirectories,
+                              [this] (const FileChooser& fc) { if (fc.getResult() != File()) load (fc.getResult().getFullPathName()); });
+    }
+public:
+    void load (const String& path)
+    {
+        info.setText ("Loading " + File (path).getFileNameWithoutExtension() + " ...", dontSendNotification);
+        info.setColour (Label::textColourId, col::dim);
+        MessageManager::callAsync ([this, path]   // let the label paint first
+        {
+            st.host.release();
+            String err;
+            if (st.host.load (path, 48000, 512, false, err))
+            {
+                st.pluginPath = path;
+                info.setColour (Label::textColourId, col::ink);
+                info.setText (st.host.desc.name + " " + st.host.desc.version + " by " + st.host.desc.manufacturerName + "\n"
+                              + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / " + String (st.host.numOut)
+                              + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", dontSendNotification);
+            }
+            else
+            {
+                st.pluginPath = {};
+                info.setColour (Label::textColourId, col::warn);
+                info.setText ("Couldn't load it: " + err, dontSendNotification);
+            }
+            if (st.changed) st.changed();
+        });
+    }
+private:
+    State& st;
+    Label title, sub, info;
+    TextEditor search;
+    ListBox list;
+    TextButton browse { "Browse..." };
+    std::vector<File> all;
+    Array<File> shown;
+    std::unique_ptr<FileChooser> chooser;
+};
+
+// ======================================================================= step 2: type
+class TypeCard final : public Component
+{
+public:
+    TypeCard (String t, String d) : title (std::move (t)), desc (std::move (d)) { setMouseCursor (MouseCursor::PointingHandCursor); }
+    bool selected = false;
+    std::function<void()> onClick;
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1);
+        g.setColour (selected ? col::acc.withAlpha (0.12f) : (hover ? col::panel.brighter (0.05f) : col::panel));
+        g.fillRoundedRectangle (r, 10);
+        g.setColour (selected ? col::acc : col::edge); g.drawRoundedRectangle (r, 10, selected ? 2.0f : 1.0f);
+        g.setColour (col::ink); g.setFont (font (17, true));
+        g.drawText (title, r.reduced (18, 0).withHeight (46).withY (r.getY() + 10), Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (font (13));
+        g.drawFittedText (desc, r.reduced (18, 0).withTrimmedTop (54).withTrimmedBottom (8).toNearestInt(), Justification::topLeft, 3, 1.0f);
+    }
+    void mouseEnter (const MouseEvent&) override { hover = true; repaint(); }
+    void mouseExit (const MouseEvent&) override { hover = false; repaint(); }
+    void mouseUp (const MouseEvent&) override { if (onClick) onClick(); }
+private:
+    String title, desc;
+    bool hover = false;
+};
+
+class TypePage final : public Component
+{
+public:
+    explicit TypePage (State& s) : st (s)
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("What are you capturing?", dontSendNotification);
+        styleLabel (sub, 13, col::dim); sub.setText ("This picks the test signals and which controls you'll be asked about.", dontSendNotification);
+        addAndMakeVisible (title); addAndMakeVisible (sub);
+        for (int i = 0; i < 3; ++i)
+        {
+            addAndMakeVisible (cards[i]);
+            cards[i].onClick = [this, i] { st.type = i + 1; for (int k = 0; k < 3; ++k) { cards[k].selected = k == i; cards[k].repaint(); } if (st.changed) st.changed(); };
+        }
+    }
+    void select (int type) { for (int k = 0; k < 3; ++k) { cards[k].selected = k == type - 1; cards[k].repaint(); } }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (16);
+        for (auto& c : cards) { c.setBounds (r.removeFromTop (110)); r.removeFromTop (12); }
+    }
+private:
+    State& st;
+    Label title, sub;
+    TypeCard cards[3] {
+        { "1   Compression / dynamics", "Static curve (output against input level), attack and release from level steps, the detector at 100 Hz and 5 kHz, program-dependent release from noise bursts, transients." },
+        { "2   Saturation / tone", "Harmonics 2-10, THD and even/odd balance at four frequencies and seven levels, aliasing from high tones, frequency response by level, two-tone intermodulation, tone shift on noise." },
+        { "3   Other", "EQ, filters or anything else: level staircase, tones, sweeps at two levels, pink noise, a level step, a two-tone test and transients." } };
+};
+
+// ======================================================================= step 3: controls
+class RoleRow final : public Component
+{
+public:
+    RoleRow (State& s, cap::RoleDef d, bool hold) : st (s), def (std::move (d)), isHold (hold)
+    {
+        styleLabel (name, 13.5f, col::ink, true); name.setText (isHold ? "HOLD" : def.label, dontSendNotification);
+        styleLabel (hint, 11.5f, col::dim); hint.setText (isHold ? "set another control and keep it there" : def.hint, dontSendNotification);
+        styleLabel (preview, 11.5f, col::dim);
+        values.setTextToShowWhenEmpty (isHold ? "value, e.g. 0 or OFF" : "values", col::dim);
+        values.onTextChange = [this] { update(); };
+        centre (values);
+        param.onChange = [this] { suggest(); update(); };
+        for (Component* c : { (Component*) &name, (Component*) &hint, (Component*) &param, (Component*) &values, (Component*) &preview }) addAndMakeVisible (c);
+        refill();
+    }
+    void refill()
+    {
+        param.clear (dontSendNotification);
+        param.addItem (isHold ? "-" : "skip", 1);
+        if (auto* ps = st.params())
+            for (int i = 0; i < ps->size(); ++i)
+                param.addItem (String (i) + "   " + (*ps)[i]->getName (60) + "   (" + ((*ps)[i]->getCurrentValueAsText() + " " + (*ps)[i]->getLabel()).trim() + ")", i + 2);
+        param.setSelectedId (1, dontSendNotification);
+        values.clear(); update();
+    }
+    int paramIndex() const { return param.getSelectedId() - 2; }
+    void setParam (int idx, const String& vals) { param.setSelectedId (idx + 2, dontSendNotification); values.setText (vals, false); update(); }
+    bool resolve (std::vector<float>& out) const
+    {
+        auto* ps = st.params();
+        const int i = paramIndex();
+        if (ps == nullptr || i < 0 || i >= ps->size()) return false;
+        auto* p = (*ps)[i];
+        if (isHold) return cap::parseValues ("fixed " + values.getText(), p, out) || cap::parseValues (values.getText(), p, out);
+        out = cap::defaultValues (def, p);
+        return cap::parseValues (values.getText(), p, out);
+    }
+    const cap::RoleDef def;
+    const bool isHold;
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (0, 4);
+        auto left = r.removeFromLeft (250);
+        name.setBounds (left.removeFromTop (20)); hint.setBounds (left.withTrimmedRight (10));
+        r.removeFromLeft (8);
+        auto top = r.removeFromTop (26);
+        param.setBounds (top.removeFromLeft (top.getWidth() * 11 / 20)); top.removeFromLeft (8); values.setBounds (top);
+        preview.setBounds (r.withTrimmedLeft (2));
+    }
+    void paint (Graphics& g) override { g.setColour (col::edge); g.fillRect (0, getHeight() - 1, getWidth(), 1); }
+
+private:
+    void suggest()
+    {
+        auto* ps = st.params();
+        const int i = paramIndex();
+        if (ps == nullptr || i < 0) { values.clear(); return; }
+        auto* p = (*ps)[i];
+        if (isHold) { values.setText (p->getCurrentValueAsText(), false); return; }
+        const bool choices = cap::choiceCount (p) > 0;
+        values.setText (def.policy == cap::Policy::fixed ? (def.key == "quality" ? "norm: 1" : "fixed")
+                        : choices ? "all" : "n=" + String (def.policy == cap::Policy::grid ? def.n : 3), false);
+    }
+    void update()
+    {
+        std::vector<float> v;
+        if (paramIndex() < 0) { preview.setText ({}, dontSendNotification); return; }
+        if (! resolve (v)) { preview.setColour (Label::textColourId, col::warn); preview.setText ("Couldn't read that. Try n=5, -30 dB, -20, fixed -6, norm: 0, .5, 1, all", dontSendNotification); return; }
+        auto* p = (*st.params())[paramIndex()];
+        StringArray t; for (auto x : v) t.add (cap::valueText (p, x));
+        preview.setColour (Label::textColourId, col::dim);
+        preview.setText ((v.size() == 1 ? "held at " : String ((int) v.size()) + " values: ") + t.joinIntoString (",  "), dontSendNotification);
+        if (onChange) onChange();
+    }
+    State& st;
+    Label name, hint, preview;
+    ComboBox param;
+    TextEditor values;
+public:
+    std::function<void()> onChange;
+};
+
+class ControlsPage final : public Component
+{
+public:
+    explicit ControlsPage (State& s) : st (s)
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Point to the controls", dontSendNotification);
+        styleLabel (sub, 13, col::dim);
+        sub.setText ("Pick the parameter for each role (skip what the plug-in doesn't have). Values: n=5 even steps, -30 dB, -20, -10 in the plug-in's units, fixed -6, norm: 0, .5, 1, or all / choice names for switches.", dontSendNotification);
+        sub.setJustificationType (Justification::topLeft);
+        addAndMakeVisible (title); addAndMakeVisible (sub); addAndMakeVisible (view);
+        view.setViewedComponent (&inner, false); view.setScrollBarsShown (true, false);
+    }
+    void rebuild()
+    {
+        rows.clear();
+        if (st.type > 0)
+        {
+            for (auto& d : cap::rolesFor (st.type)) rows.push_back (std::make_unique<RoleRow> (st, d, false));
+            for (int i = 0; i < 6; ++i) rows.push_back (std::make_unique<RoleRow> (st, cap::RoleDef { "hold", "HOLD", "", cap::Policy::fixed, 0, false }, true));
+        }
+        for (auto& r : rows) { inner.addAndMakeVisible (*r); r->onChange = [this] { if (onChange) onChange(); }; }
+        resized();
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (38)); r.removeFromTop (6);
+        view.setBounds (r);
+        const int w = r.getWidth() - 12;
+        int y = 0;
+        for (auto& row : rows)
+        {
+            if (row->isHold && (row == rows.front() || ! rows[(size_t) (&row - &rows[0]) - 1]->isHold)) y += 24;   // gap before the hold section
+            row->setBounds (0, y, w, 62); y += 62;
+        }
+        inner.setSize (w, y + 8);
+    }
+    std::vector<std::unique_ptr<RoleRow>> rows;
+    std::function<void()> onChange;
+private:
+    struct Inner final : Component
+    {
+        void paint (Graphics& g) override
+        {
+            g.setColour (col::dim); g.setFont (font (12, true));
+            if (auto* p = findHold()) g.drawText ("ANYTHING ELSE TO HOLD (e.g. switch off sections you aren't capturing)", 0, p->getY() - 22, getWidth(), 18, Justification::centredLeft);
+        }
+        Component* findHold() const { for (auto* c : getChildren()) if (auto* r = dynamic_cast<RoleRow*> (c); r != nullptr && r->isHold) return c; return nullptr; }
+    };
+    State& st;
+    Label title, sub;
+    Viewport view;
+    Inner inner;
+};
+
+// ======================================================================= step 4: render settings
+class RenderPage final : public Component
+{
+public:
+    explicit RenderPage (State& s) : st (s)
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Render settings", dontSendNotification);
+        for (auto* l : { &lStrategy, &lRandom, &lStems, &lRates, &lOut }) styleLabel (*l, 13, col::dim);
+        lStrategy.setText ("Step through", dontSendNotification); lRandom.setText ("Takes", dontSendNotification);
+        lStems.setText ("Vocal stems", dontSendNotification); lRates.setText ("Sample rates", dontSendNotification); lOut.setText ("Output folder", dontSendNotification);
+        styleLabel (estimate, 13, col::ink); estimate.setJustificationType (Justification::topLeft);
+        strategy.addItemList ({ "Every combination", "A random selection", "One control at a time (others held in the middle)" }, 1);
+        strategy.setSelectedId (1, dontSendNotification);
+        strategy.onChange = [this] { randomN.setEnabled (strategy.getSelectedId() == 2); if (onChange) onChange(); };
+        randomN.setText ("100"); randomN.setInputRestrictions (6, "0123456789"); randomN.setEnabled (false);
+        randomN.onTextChange = [this] { if (onChange) onChange(); };
+        rates.setText ("48000");
+        for (auto* t : { &randomN, &stems, &rates, &out }) centre (*t);
+        stems.setTextToShowWhenEmpty ("none: synthetic test signals only", col::dim);
+        out.onTextChange = [this] { outEdited = true; };
+        sweeps.setButtonText ("Slow sweeps of the main controls over program material (value per sample, for training)");
+        sweeps.setToggleState (true, dontSendNotification);
+        npy.setButtonText ("Also write float32 .npy audio");
+        realtime.setButtonText ("Render in real-time mode (for plug-ins that behave differently offline)");
+        browseStems.onClick = [this] { pickFolder (stems); };
+        browseOut.onClick = [this] { pickFolder (out); outEdited = true; };
+        for (Component* c : std::initializer_list<Component*> { &title, &lStrategy, &strategy, &lRandom, &randomN, &estimate, &sweeps, &lStems, &stems, &browseStems,
+                                                                &lRates, &rates, &lOut, &out, &browseOut, &npy, &realtime, &saveJob, &loadJob })
+            addAndMakeVisible (c);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); r.removeFromTop (14);
+        auto row = [&] (Label& l, int h = 30) { auto x = r.removeFromTop (h); l.setBounds (x.removeFromLeft (120)); r.removeFromTop (10); return x; };
+        { auto x = row (lStrategy); strategy.setBounds (x.removeFromLeft (380)); x.removeFromLeft (16); lRandom.setBounds (x.removeFromLeft (50)); randomN.setBounds (x.removeFromLeft (80)); }
+        estimate.setBounds (r.removeFromTop (44).withTrimmedLeft (120)); r.removeFromTop (6);
+        sweeps.setBounds (r.removeFromTop (26).withTrimmedLeft (116)); r.removeFromTop (14);
+        { auto x = row (lStems); browseStems.setBounds (x.removeFromRight (100)); x.removeFromRight (8); stems.setBounds (x); }
+        { auto x = row (lRates); rates.setBounds (x.removeFromLeft (260)); }
+        { auto x = row (lOut); browseOut.setBounds (x.removeFromRight (100)); x.removeFromRight (8); out.setBounds (x); }
+        npy.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        realtime.setBounds (r.removeFromTop (26).withTrimmedLeft (116));
+        auto b = r.removeFromBottom (32);
+        loadJob.setBounds (b.removeFromRight (150)); b.removeFromRight (8); saveJob.setBounds (b.removeFromRight (150));
+    }
+    void setDefaultOut (const String& name, int type)
+    {
+        if (outEdited && out.getText().isNotEmpty()) return;
+        out.setText (File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("SMPL Captures")
+                         .getChildFile (File::createLegalFileName (name + "_" + cap::typeName (type) + "_" + Time::getCurrentTime().formatted ("%Y%m%d_%H%M")))
+                         .getFullPathName(), dontSendNotification);
+        outEdited = false;
+    }
+
+    Label title, lStrategy, lRandom, lStems, lRates, lOut, estimate;
+    ComboBox strategy;
+    TextEditor randomN, stems, rates, out;
+    TextButton browseStems { "Browse..." }, browseOut { "Browse..." }, saveJob { "Save setup..." }, loadJob { "Load setup..." };
+    ToggleButton sweeps, npy, realtime;
+    bool outEdited = false;
+    std::function<void()> onChange;
+private:
+    void pickFolder (TextEditor& t)
+    {
+        chooser = std::make_unique<FileChooser> ("Choose a folder", File (t.getText()));
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                              [&t] (const FileChooser& fc) { if (fc.getResult() != File()) t.setText (fc.getResult().getFullPathName()); });
+    }
+    State& st;
+    std::unique_ptr<FileChooser> chooser;
+};
+
+// ======================================================================= step 5: run
+class RenderThread final : public Thread
+{
+public:
+    RenderThread (cap::Job j) : Thread ("smpl-capture render"), job (std::move (j)) {}
+    void run() override { result = cap::runJob (job); }
+    cap::Job job;
+    std::atomic<int> result { -1 };
+};
+
+class RunPage final : public Component, private Timer
+{
+public:
+    explicit RunPage (State& s) : st (s)
+    {
+        styleLabel (title, 20, col::ink, true); title.setText ("Run", dontSendNotification);
+        styleLabel (summary, 13, col::ink); summary.setJustificationType (Justification::topLeft);
+        log.setMultiLine (true); log.setReadOnly (true); log.setScrollbarsShown (true);
+        log.setFont (Font (FontOptions (Font::getDefaultMonospacedFontName(), 12.5f, Font::plain)));
+        start.setColour (TextButton::buttonColourId, col::acc); start.setColour (TextButton::textColourOffId, col::onAcc);
+        cancel.setEnabled (false); openReport.setEnabled (false); openFolder.setEnabled (false);
+        cancel.onClick = [] { cap::gCancel = true; };
+        openReport.onClick = [this] { reportFile().startAsProcess(); };
+        openFolder.onClick = [this] { File (lastOut).startAsProcess(); };
+        for (Component* c : std::initializer_list<Component*> { &title, &summary, &start, &cancel, &bar, &log, &openReport, &openFolder }) addAndMakeVisible (c);
+    }
+    ~RunPage() override { stopRender(); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        title.setBounds (r.removeFromTop (30)); r.removeFromTop (8);
+        summary.setBounds (r.removeFromTop (96)); r.removeFromTop (8);
+        auto b = r.removeFromTop (36);
+        start.setBounds (b.removeFromLeft (160)); b.removeFromLeft (8); cancel.setBounds (b.removeFromLeft (100)); b.removeFromLeft (16);
+        openFolder.setBounds (b.removeFromRight (120)); b.removeFromRight (8); openReport.setBounds (b.removeFromRight (130));
+        r.removeFromTop (10);
+        bar.setBounds (r.removeFromTop (20)); r.removeFromTop (10);
+        log.setBounds (r);
+    }
+
+    void begin (cap::Job job)
+    {
+        if (thread != nullptr && thread->isThreadRunning()) return;
+        log.clear(); progress = 0; cap::gCancel = false;
+        lastOut = job.out;
+        if (job.rates.size() > 1) lastOut = File (job.out).getChildFile ("sr" + String ((int) job.rates[0])).getFullPathName();
+        File (job.out).createDirectory();
+        File (job.out).getChildFile ("job.json").replaceWithText (JSON::toString (job.toVar()));
+        SafePointer<RunPage> self (this);
+        cap::gLog = [self] (const String& s) { MessageManager::callAsync ([self, s] { if (self != nullptr) self->append (s); }); };
+        cap::gProgress = [this] (double p) { progress = p; };
+        thread = std::make_unique<RenderThread> (job);
+        thread->startThread();
+        start.setEnabled (false); cancel.setEnabled (true); openReport.setEnabled (false); openFolder.setEnabled (false);
+        if (onBusy) onBusy (true);
+        startTimerHz (10);
+    }
+    void stopRender()
+    {
+        if (thread == nullptr) return;
+        cap::gCancel = true;
+        thread->stopThread (60000);
+        cap::gLog = nullptr; cap::gProgress = nullptr;
+    }
+    bool busy() const { return thread != nullptr && thread->isThreadRunning(); }
+
+    Label summary;
+    TextButton start { "Start capture" };
+    std::function<void (bool)> onBusy;
+private:
+    void append (const String& s) { log.moveCaretToEnd(); log.insertTextAtCaret (s + "\n"); }
+    File reportFile() const { return File (lastOut).getChildFile ("report.html"); }
+    void timerCallback() override
+    {
+        if (thread != nullptr && ! thread->isThreadRunning())
+        {
+            stopTimer();
+            const int res = thread->result;
+            cap::gLog = nullptr; cap::gProgress = nullptr;
+            progress = res == 0 ? 1.0 : progress;
+            append (res == 0 ? "\nFinished." : res == 2 ? "\nStopped." : "\nFailed (see above).");
+            start.setEnabled (true); cancel.setEnabled (false);
+            openReport.setEnabled (reportFile().existsAsFile()); openFolder.setEnabled (File (lastOut).isDirectory());
+            if (onBusy) onBusy (false);
+            if (res == 0 && reportFile().existsAsFile()) reportFile().startAsProcess();
+        }
+    }
+    State& st;
+    Label title;
+    TextButton cancel { "Cancel" }, openReport { "Open report" }, openFolder { "Open folder" };
+    double progress = 0;
+    ProgressBar bar { progress };
+    TextEditor log;
+    std::unique_ptr<RenderThread> thread;
+    String lastOut;
+};
+
+// ======================================================================= main window
+class Main final : public Component
+{
+public:
+    Main()
+    {
+        st.changed = [this] { onStateChanged(); };
+        static const char* names[] = { "1   Plug-in", "2   Type", "3   Controls", "4   Render", "5   Run" };
+        for (int i = 0; i < 5; ++i)
+        {
+            steps[i].setButtonText (names[i]);
+            steps[i].setClickingTogglesState (false);
+            steps[i].onClick = [this, i] { show (i); };
+            addAndMakeVisible (steps[i]);
+        }
+        back.onClick = [this] { show (page - 1); };
+        next.onClick = [this] { show (page + 1); };
+        addAndMakeVisible (back); addAndMakeVisible (next);
+        styleLabel (status, 12, col::warn);
+        addAndMakeVisible (status);
+        pages = { &plugin, &type, &controls, &render, &runP };
+        for (auto* p : pages) addChildComponent (p);
+        controls.onChange = [this] { updateEstimate(); };
+        render.onChange = [this] { updateEstimate(); };
+        render.saveJob.onClick = [this] { saveJob(); };
+        render.loadJob.onClick = [this] { loadJob(); };
+        runP.start.onClick = [this] { String err; auto j = buildJob (err); if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; } runP.begin (j); };
+        runP.onBusy = [this] (bool b) { for (auto& s : steps) s.setEnabled (! b); back.setEnabled (! b && page > 0); };
+        setSize (980, 680);
+        show (0);
+    }
+    ~Main() override { runP.stopRender(); }
+
+    bool canClose()
+    {
+        if (! runP.busy()) return true;
+        return AlertWindow::showOkCancelBox (MessageBoxIconType::QuestionIcon, "Capture running", "Stop the capture and quit?", "Stop and quit", "Keep running", this, nullptr);
+    }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (col::bg);
+        g.setColour (col::panel); g.fillRect (0, 0, 220, getHeight());
+        g.setColour (col::edge); g.fillRect (220, 0, 1, getHeight());
+        g.setFont (font (18, true));
+        g.setColour (col::ink); g.drawText ("SMPL", 24, 22, 60, 26, Justification::centredLeft);
+        g.setColour (col::acc); g.drawText ("CAPTURE", 80, 22, 120, 26, Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (font (11));
+        g.drawText (String ("v") + cap::kToolVersion, 24, 46, 160, 16, Justification::centredLeft);
+    }
+    void resized() override
+    {
+        int y = 86;
+        for (auto& s : steps) { s.setBounds (16, y, 188, 34); y += 42; }
+        auto r = getLocalBounds().withTrimmedLeft (221).reduced (28, 22);
+        auto bottom = r.removeFromBottom (36);
+        next.setBounds (bottom.removeFromRight (120)); bottom.removeFromRight (8); back.setBounds (bottom.removeFromRight (100));
+        status.setBounds (bottom);
+        r.removeFromBottom (14);
+        for (auto* p : pages) p->setBounds (r);
+    }
+
+private:
+    void show (int i)
+    {
+        i = jlimit (0, 4, i);
+        if (i > 0 && ! st.loaded()) { status.setText ("Choose a plug-in first.", dontSendNotification); i = 0; }
+        else if (i > 1 && st.type == 0) { status.setText ("Choose what you're capturing.", dontSendNotification); i = 1; }
+        else status.setText ({}, dontSendNotification);
+        page = i;
+        for (int k = 0; k < 5; ++k) { pages[(size_t) k]->setVisible (k == i); steps[k].setToggleState (k == i, dontSendNotification); }
+        back.setEnabled (i > 0 && ! runP.busy()); next.setVisible (i < 4);
+        if (i == 4) runP.summary.setText (describe(), dontSendNotification);
+        updateEstimate();
+    }
+    void onStateChanged()
+    {
+        if (lastType != st.type || lastPlugin != st.pluginPath) { controls.rebuild(); lastType = st.type; lastPlugin = st.pluginPath; }
+        if (st.loaded() && st.type > 0) render.setDefaultOut (st.host.desc.name, st.type);
+        updateEstimate();
+    }
+
+    // ---- job from the UI
+    cap::Job buildJob (String& err)
+    {
+        cap::Job j;
+        if (! st.loaded()) { err = "Choose a plug-in first."; return j; }
+        if (st.type == 0) { err = "Choose what you're capturing."; return j; }
+        j.plugin = st.pluginPath; j.type = st.type;
+        auto* ps = st.params();
+        for (auto& row : controls.rows)
+        {
+            const int pi = row->paramIndex();
+            if (pi < 0) continue;
+            std::vector<float> v;
+            if (! row->resolve (v) || v.empty()) { err = "Check the values for " + (row->isHold ? String ("a HOLD row") : row->def.label) + "."; return j; }
+            cap::RoleSel r;
+            r.key = row->isHold ? "hold_" + String (pi) : row->def.key;
+            r.label = row->isHold ? String ("HOLD") : row->def.label;
+            r.param = pi; r.paramName = (*ps)[pi]->getName (100);
+            r.values = row->isHold ? std::vector<float> { v[0] } : v;
+            r.sweep = ! row->isHold && row->def.sweep && cap::choiceCount ((*ps)[pi]) == 0 && v.size() > 1;
+            j.roles.erase (std::remove_if (j.roles.begin(), j.roles.end(), [&] (auto& x) { return x.key == r.key; }), j.roles.end());
+            j.roles.push_back (r);
+        }
+        const int s = render.strategy.getSelectedId();
+        j.strategy = s == 2 ? "random" : s == 3 ? "oneAtATime" : "grid";
+        j.randomN = jmax (1, render.randomN.getText().getIntValue());
+        j.sweeps = render.sweeps.getToggleState();
+        j.npy = render.npy.getToggleState();
+        j.realtime = render.realtime.getToggleState();
+        j.stems = render.stems.getText().trim();
+        if (j.stems.isNotEmpty() && ! File (j.stems).isDirectory()) { err = "The stems folder doesn't exist."; return j; }
+        j.rates.clear();
+        StringArray t; t.addTokens (render.rates.getText(), ",; ", "");
+        for (auto& x : t) if (x.getDoubleValue() >= 8000) j.rates.push_back (x.getDoubleValue());
+        if (j.rates.empty()) j.rates = { 48000 };
+        j.out = render.out.getText().trim();
+        if (j.out.isEmpty() || ! File::isAbsolutePath (j.out)) { err = "Choose an output folder."; return j; }
+        return j;
+    }
+    size_t countTakes (const cap::Job& j) const
+    {
+        size_t grid = 1, oaat = 1;
+        for (auto& r : j.roles) { grid *= r.values.size(); oaat += r.values.size() > 1 ? r.values.size() - 1 : 0; }
+        return j.strategy == "oneAtATime" ? oaat : j.strategy == "random" ? std::min (grid, (size_t) j.randomN) : grid;
+    }
+    double takeSeconds (int type)
+    {
+        if (secs[type] <= 0) { const auto b = cap::makeBattery (type, 48000, 1, {}); secs[type] = (double) b.x.size() / 48000; }
+        return secs[type];
+    }
+    void updateEstimate()
+    {
+        if (! st.loaded() || st.type == 0) { render.estimate.setText ({}, dontSendNotification); return; }
+        String err; auto j = buildJob (err);
+        const size_t n = countTakes (j);
+        const double sec = (double) n * takeSeconds (st.type) * (double) j.rates.size();
+        int sweepsN = 0; for (auto& r : j.roles) if (r.sweep) ++sweepsN;
+        render.estimate.setText (String ((int) n) + " takes of " + String (takeSeconds (st.type), 1) + " s" + (j.rates.size() > 1 ? " at " + String ((int) j.rates.size()) + " sample rates" : String())
+                                 + (j.sweeps && sweepsN > 0 ? " + " + String (sweepsN) + " sweeps of 30 s" : String()) + "\n"
+                                 + String (sec / 60, 1) + " min of audio, about " + String (roundToInt (sec * 48000 * 3 * jmax (1, st.host.numOut) * 0.6 / 1e6)) + " MB of FLAC",
+                                 dontSendNotification);
+    }
+    String describe()
+    {
+        String err; auto j = buildJob (err);
+        if (err.isNotEmpty()) return err;
+        String s = st.host.desc.name + ", " + cap::typeName (j.type) + " capture.\n";
+        StringArray varied, held;
+        for (auto& r : j.roles) (r.values.size() > 1 ? varied : held).add (r.paramName + (r.values.size() > 1 ? " (" + String ((int) r.values.size()) + ")" : String()));
+        s << "Stepping: " << (varied.isEmpty() ? String ("nothing (one take at the current settings)") : varied.joinIntoString (", ")) << "\n";
+        if (! held.isEmpty()) s << "Held: " << held.joinIntoString (", ") << "\n";
+        if (j.type == cap::compression && std::none_of (j.roles.begin(), j.roles.end(), [] (auto& r) { return r.key == "threshold" || r.key == "amount"; }))
+            s << "No threshold or amount picked: the compressor is only captured at its current setting.\n";
+        s << render.estimate.getText().replace ("\n", ", ") << "\nTo: " << j.out;
+        return s;
+    }
+
+    // ---- save / load the setup
+    void saveJob()
+    {
+        String err; auto j = buildJob (err);
+        if (err.isNotEmpty()) { status.setText (err, dontSendNotification); return; }
+        chooser = std::make_unique<FileChooser> ("Save setup", File (j.out).getSiblingFile ("job.json"), "*.json");
+        chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
+                              [j] (const FileChooser& fc) { if (fc.getResult() != File()) fc.getResult().withFileExtension ("json").replaceWithText (JSON::toString (j.toVar())); });
+    }
+    void loadJob()
+    {
+        chooser = std::make_unique<FileChooser> ("Load setup", File(), "*.json");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+        {
+            const auto v = JSON::parse (fc.getResult());
+            if (! v.isObject()) return;
+            pending = cap::Job::fromVar (v);
+            plugin.load (pending.plugin);
+            MessageManager::callAsync ([this] { MessageManager::callAsync ([this] { applyPending(); }); });   // after the plug-in has loaded
+        });
+    }
+    void applyPending()
+    {
+        if (! st.loaded()) { status.setText ("Couldn't load the plug-in in that setup.", dontSendNotification); return; }
+        st.type = pending.type; type.select (st.type); onStateChanged();
+        auto* ps = st.params();
+        int holdRow = 0;
+        for (auto& r : pending.roles)
+        {
+            int pi = r.param;
+            if (pi < 0 || pi >= ps->size() || (*ps)[pi]->getName (100) != r.paramName)
+                for (int i = 0; i < ps->size(); ++i) if ((*ps)[i]->getName (100) == r.paramName) pi = i;
+            StringArray vs; for (auto x : r.values) vs.add (String (x, 6));
+            if (r.key.startsWith ("hold_"))
+            {
+                int k = 0;
+                for (auto& row : controls.rows) if (row->isHold && k++ == holdRow) { row->setParam (pi, (*ps)[pi]->getText (r.values[0], 32)); break; }
+                ++holdRow;
+            }
+            else for (auto& row : controls.rows) if (! row->isHold && row->def.key == r.key) row->setParam (pi, "norm: " + vs.joinIntoString (", "));
+        }
+        render.strategy.setSelectedId (pending.strategy == "random" ? 2 : pending.strategy == "oneAtATime" ? 3 : 1);
+        render.randomN.setText (String (jmax (1, pending.randomN)));
+        render.sweeps.setToggleState (pending.sweeps, dontSendNotification);
+        render.npy.setToggleState (pending.npy, dontSendNotification);
+        render.realtime.setToggleState (pending.realtime, dontSendNotification);
+        render.stems.setText (pending.stems);
+        StringArray rs; for (auto x : pending.rates) rs.add (String ((int) x));
+        render.rates.setText (rs.joinIntoString (", "));
+        render.out.setText (pending.out); render.outEdited = true;
+        status.setText ({}, dontSendNotification);
+        show (2);
+    }
+
+    State st;
+    PluginPage plugin { st };
+    TypePage type { st };
+    ControlsPage controls { st };
+    RenderPage render { st };
+    RunPage runP { st };
+    std::vector<Component*> pages;
+    TextButton steps[5], back { "Back" }, next { "Next" };
+    Label status;
+    int page = 0, lastType = -1;
+    String lastPlugin;
+    double secs[4] {};
+    cap::Job pending;
+    std::unique_ptr<FileChooser> chooser;
+};
+
+class Window final : public DocumentWindow
+{
+public:
+    Window() : DocumentWindow ("SMPL Capture", col::bg, DocumentWindow::allButtons)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (main = new Main(), true);
+        setResizable (true, true);
+        setResizeLimits (860, 600, 2400, 1600);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+    void closeButtonPressed() override { if (main->canClose()) JUCEApplication::getInstance()->systemRequestedQuit(); }
+private:
+    Main* main = nullptr;
+};
+} // namespace capui
+
+class CaptureApplication final : public JUCEApplication
+{
+public:
+    const String getApplicationName() override { return "SMPL Capture"; }
+    const String getApplicationVersion() override { return cap::kToolVersion; }
+    bool moreThanOneInstanceAllowed() override { return true; }
+
+    void initialise (const String& cmd) override
+    {
+        StringArray args = getCommandLineParameterArray();
+        // scripted use (CI): run a saved setup or list parameters, then quit
+        if (args.contains ("--job") || args.contains ("--list"))
+        {
+            int rc = 0;
+            const int i = args.indexOf ("--job"), l = args.indexOf ("--list");
+            if (l >= 0 && l + 1 < args.size())
+            {
+                cap::Host h; String err;
+                if (h.load (cap::unquote (args[l + 1]), 48000, 512, false, err)) cap::listParams (h); else { cap::say ("Could not load: " + err); rc = 1; }
+            }
+            else if (i >= 0 && i + 1 < args.size())
+            {
+                const auto v = JSON::parse (File (cap::unquote (args[i + 1])));
+                if (! v.isObject()) { cap::say ("Could not read " + args[i + 1]); rc = 1; }
+                else
+                {
+                    auto job = cap::Job::fromVar (v);
+                    if (args.contains ("--npy")) job.npy = true;
+                    if (args.contains ("--realtime")) job.realtime = true;
+                    if (i + 2 < args.size() && ! args[i + 2].startsWith ("--")) job.out = cap::unquote (args[i + 2]);
+                    rc = cap::runJob (job);
+                }
+            }
+            setApplicationReturnValue (rc);
+            quit();
+            return;
+        }
+        ignoreUnused (cmd);
+        LookAndFeel::setDefaultLookAndFeel (&look);
+        window = std::make_unique<capui::Window>();
+    }
+    void shutdown() override { window.reset(); LookAndFeel::setDefaultLookAndFeel (nullptr); }
+    void systemRequestedQuit() override { quit(); }
+
+private:
+    capui::Look look;
+    std::unique_ptr<capui::Window> window;
+};
+
+START_JUCE_APPLICATION (CaptureApplication)

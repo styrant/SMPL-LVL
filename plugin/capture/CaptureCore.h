@@ -1,3 +1,4 @@
+#pragma once
 // SMPL Capture
 // Plays test signals through a VST3 plug-in while stepping through chosen parameters, renders offline,
 // and writes sample-aligned FLAC plus metadata and measurements for modelling / training.
@@ -31,11 +32,14 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.1.0";
+static constexpr const char* kToolVersion = "0.2.0";
 static constexpr double kPi = 3.14159265358979323846;
 
-// ======================================================================= console
-static void say (const String& s = {}) { std::cout << s << std::endl; }
+// ======================================================================= console / GUI hooks
+static std::function<void (const String&)> gLog;          // set by the GUI (called from the render thread)
+static std::function<void (double)> gProgress;            // 0..1
+static std::atomic<bool> gCancel { false };
+static void say (const String& s = {}) { if (gLog) gLog (s); else std::cout << s << std::endl; }
 static bool gAuto = false;   // --yes: accept every default
 static bool gNpy = false, gRealtime = false;
 static String ask (const String& prompt)
@@ -184,7 +188,26 @@ struct Host
 
     Host() { addDefaultFormatsToManager (fm); }
 
+    ~Host() { release(); }
+    void release()
+    {
+        if (inst == nullptr) return;
+        if (MessageManager::getInstance()->isThisTheMessageThread()) inst.reset();
+        else MessageManager::callSync ([this] { inst.reset(); });
+    }
+
     bool load (const String& path, double sr, int block, bool realtime, String& err)
+    {
+        if (! MessageManager::getInstance()->isThisTheMessageThread())   // plug-ins expect to be created on the message thread
+        {
+            bool ok = false;
+            MessageManager::callSync ([&] { ok = loadHere (path, sr, block, realtime, err); });
+            return ok;
+        }
+        return loadHere (path, sr, block, realtime, err);
+    }
+
+    bool loadHere (const String& path, double sr, int block, bool realtime, String& err)
     {
         OwnedArray<PluginDescription> found;
         for (int i = 0; i < fm.getNumFormats(); ++i)
@@ -1191,9 +1214,11 @@ static int runJob (Job job)
         for (size_t i = 0; i < combos.size(); ++i)
         {
             doTake ("take_" + String ((int) i + 1).paddedLeft ('0', 4), combos[i], "fixed", split[i], stim, nullptr, nullptr, {});
-            std::cout << "\r  take " << (i + 1) << " / " << combos.size() << "   " << std::flush;
+            if (gProgress) gProgress ((double) (i + 1) / (double) (combos.size() + 1));
+            else std::cout << "\r  take " << (i + 1) << " / " << combos.size() << "   " << std::flush;
+            if (gCancel.load()) { say ("Cancelled after " + String ((int) i + 1) + " takes."); return 2; }
         }
-        std::cout << std::endl;
+        if (! gProgress) std::cout << std::endl;
 
         // ---- parameter sweeps over programme material
         int sweepsDone = 0;
@@ -1214,6 +1239,7 @@ static int runJob (Job job)
                 writeNpy (outDir.getChildFile ("takes/" + name + "_param.npy"), curve.data(), n);
                 doTake (name, base, "sweep", "train", ps2, ps[r.param], &curve, r.key);
                 ++sweepsDone;
+                if (gCancel.load()) { say ("Cancelled during the sweeps."); return 2; }
             }
         }
         const double secs = (Time::getMillisecondCounter() - t0) / 1000.0;
@@ -1363,192 +1389,4 @@ static int runJob (Job job)
     return 0;
 }
 
-// ======================================================================= guided setup
-static String pickPlugin()
-{
-    const auto list = findInstalledVst3();
-    if (! list.empty())
-    {
-        say ("Installed VST3 plug-ins:");
-        for (size_t i = 0; i < list.size(); ++i) say ("  " + String ((int) i + 1).paddedLeft (' ', 3) + "  " + list[i].getFileNameWithoutExtension());
-    }
-    for (;;)
-    {
-        const auto a = unquote (ask ("Plug-in (number, or drag the .vst3 here): "));
-        if (a.isEmpty()) continue;
-        if (a.containsOnly ("0123456789") && a.getIntValue() >= 1 && a.getIntValue() <= (int) list.size()) return list[(size_t) a.getIntValue() - 1].getFullPathName();
-        if (File::isAbsolutePath (a) && File (a).exists()) return a;
-        for (auto& f : list) if (f.getFileNameWithoutExtension().containsIgnoreCase (a)) return f.getFullPathName();
-        say ("Not found. Try again.");
-    }
-}
-
-static int pickParam (Host& h, const RoleDef& d, const std::set<int>& used)
-{
-    const auto& ps = h.params();
-    for (;;)
-    {
-        auto a = ask ("\nWhich parameter is " + d.label + "?" + (d.hint.isNotEmpty() ? " (" + d.hint + ")" : String()) + "\n  number, part of the name, '?' to list, Enter to skip: ");
-        if (a.isEmpty()) return -1;
-        if (a == "?") { listParams (h); continue; }
-        if (a.containsOnly ("0123456789"))
-        {
-            const int i = a.getIntValue();
-            if (i >= 0 && i < ps.size()) { if (used.count (i)) say ("  (already used for another role, using it again)"); return i; }
-            say ("  No parameter " + a); continue;
-        }
-        std::vector<int> hits;
-        for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).equalsIgnoreCase (a)) hits.push_back (i);   // exact name first
-        if (hits.empty()) for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).containsIgnoreCase (a)) hits.push_back (i);
-        if (hits.size() == 1) { say ("  -> " + paramLine (ps[hits[0]], hits[0]).trim()); return hits[0]; }
-        if (hits.empty()) { say ("  Nothing matches '" + a + "'."); continue; }
-        say ("  Several match:");
-        for (int i : hits) say ("  " + paramLine (ps[i], i));
-    }
-}
-
-static int guided (String plugin)
-{
-    say ("SMPL Capture " + String (kToolVersion) + ": test signals through a plug-in, rendered to FLAC with measurements.");
-    say();
-    if (plugin.isEmpty()) plugin = pickPlugin();
-    Job job; job.plugin = plugin; job.npy = gNpy; job.realtime = gRealtime;
-
-    Host h; String err;
-    if (! h.load (plugin, 48000, job.block, false, err)) { say ("Could not load the plug-in: " + err); return 1; }
-    const auto& ps = h.params();
-    say ("Loaded " + h.desc.name + " " + h.desc.version + " by " + h.desc.manufacturerName + ": " + String (ps.size()) + " parameters, "
-         + String (h.numIn) + " in / " + String (h.numOut) + " out, latency " + String (h.inst->getLatencySamples()) + " samples.");
-    say();
-    say ("What are you capturing?");
-    say ("  1  Compression / dynamics   (static curve, attack and release, program-dependent behaviour)");
-    say ("  2  Saturation / tone        (harmonics by level and frequency, intermodulation, aliasing, tone shift)");
-    say ("  3  Other                    (EQ, filters, anything else: response, levels, steps)");
-    for (;;) { const auto a = ask ("> "); const int t = a.isEmpty() ? 1 : a.getIntValue(); if (t >= 1 && t <= 3) { job.type = t; break; } }
-
-    say();
-    say ("Parameters:");
-    listParams (h);
-    say();
-    say ("Now point me to the controls that matter. Anything you skip stays where it is now.");
-    std::set<int> used;
-    for (auto& d : rolesFor (job.type))
-    {
-        if (job.type == compression && d.key == "amount" && std::any_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.key == "threshold"; })) continue;
-        const int pi = pickParam (h, d, used);
-        if (pi < 0) continue;
-        used.insert (pi);
-        auto* p = ps[pi];
-        RoleSel r; r.key = d.key; r.label = d.label; r.param = pi; r.paramName = p->getName (100);
-        r.values = defaultValues (d, p);
-        for (;;)
-        {
-            StringArray shown; for (auto v : r.values) shown.add (valueText (p, v));
-            const String what = r.values.size() == 1 ? "held at " + shown[0] : String ((int) r.values.size()) + " values: " + shown.joinIntoString (", ");
-            const auto a = ask ("  " + r.paramName + ": " + what + "\n  Enter to accept, or e.g. 'n=7', '-30 dB, -20, -10', 'fixed -6', 'norm: 0, .5, 1'"
-                                + (choiceCount (p) > 0 ? ", 'all' or choice names" : String()) + ": ");
-            if (a.isEmpty()) break;
-            std::vector<float> v;
-            if (parseValues (a, p, v)) r.values = v; else say ("  Couldn't read that.");
-        }
-        r.sweep = d.sweep && choiceCount (p) == 0 && r.values.size() > 1;
-        job.roles.push_back (r);
-    }
-
-    say();
-    say ("Anything else to set before capturing? For example turn off other sections so only the part you're capturing is heard.");
-    for (;;)
-    {
-        const auto a = ask ("  parameter = value (e.g. '2 = 0%' or 'Level = OFF'), Enter when done: ");
-        if (a.isEmpty()) break;
-        const auto lhs = a.upToFirstOccurrenceOf ("=", false, false).trim(), rhs = a.fromFirstOccurrenceOf ("=", false, false).trim();
-        int pi = -1;
-        if (lhs.containsOnly ("0123456789")) pi = lhs.getIntValue();
-        else for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).equalsIgnoreCase (lhs)) pi = i;
-        if (pi < 0) for (int i = 0; i < ps.size(); ++i) if (ps[i]->getName (100).containsIgnoreCase (lhs)) { pi = i; break; }
-        if (pi < 0 || pi >= ps.size() || rhs.isEmpty()) { say ("  Couldn't read that."); continue; }
-        std::vector<float> v;
-        if (! parseValues ("fixed " + rhs, ps[pi], v) && ! parseValues (rhs, ps[pi], v)) { say ("  Couldn't read the value."); continue; }
-        RoleSel r; r.key = "hold_" + String (pi); r.label = "HOLD"; r.param = pi; r.paramName = ps[pi]->getName (100); r.values = { v[0] };
-        job.roles.erase (std::remove_if (job.roles.begin(), job.roles.end(), [&] (auto& x) { return x.key == r.key; }), job.roles.end());
-        job.roles.push_back (r);
-        say ("  " + r.paramName + " held at " + valueText (ps[pi], v[0]));
-    }
-
-    if (job.type == compression && std::none_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.key == "threshold" || r.key == "amount"; }))
-        if (! yes ("\nNo threshold or amount was picked, so the capture only shows the compressor at its current setting. Continue?", false)) return 1;
-
-    // ---- how many takes
-    size_t grid = 1; for (auto& r : job.roles) grid *= r.values.size();
-    size_t oaat = 1; for (auto& r : job.roles) oaat += r.values.size() > 1 ? r.values.size() - 1 : 0;
-    const auto probe = makeBattery (job.type, 48000, 1, {});
-    const double takeSec = (double) probe.x.size() / 48000;
-    auto est = [&] (size_t n) { const double s = (double) n * takeSec; return String ((int) n) + " takes, " + String (s / 60, 1) + " min of audio, about " + String (roundToInt (s * 48000 * 3 * h.numOut * 0.6 / 1e6)) + " MB"; };
-    say();
-    say ("Each take is " + String (takeSec, 1) + " s of test signals.");
-    say ("  1  every combination      " + est (grid));
-    say ("  2  a random selection     (you choose how many)");
-    say ("  3  one control at a time  " + est (oaat) + "  (the others held in the middle)");
-    const auto sa = ask (String ("How should I step through them? [") + (grid <= 200 ? "1" : "3") + "] ");
-    const int st = sa.isEmpty() ? (grid <= 200 ? 1 : 3) : sa.getIntValue();
-    if (st == 2) { job.strategy = "random"; job.randomN = jlimit (1, (int) grid, ask ("How many takes? [100] ").getIntValue()); if (job.randomN <= 0) job.randomN = 100; }
-    else job.strategy = st == 3 ? "oneAtATime" : "grid";
-
-    if (std::any_of (job.roles.begin(), job.roles.end(), [] (auto& r) { return r.sweep; }))
-        job.sweeps = yes ("Also record slow sweeps of the main controls over programme material (per-sample parameter values for training)?", true);
-    job.stems = unquote (ask ("Folder of vocal stems to include as real material (Enter for none): "));
-    const auto rs = ask ("Sample rate(s) [48000], e.g. 44100,48000,96000: ");
-    if (rs.isNotEmpty()) { job.rates.clear(); StringArray t; t.addTokens (rs, ",; ", ""); for (auto& x : t) if (x.getDoubleValue() > 8000) job.rates.push_back (x.getDoubleValue()); if (job.rates.empty()) job.rates = { 48000 }; }
-    const auto dflt = File::getCurrentWorkingDirectory().getChildFile ("captures").getChildFile (
-        File::createLegalFileName (h.desc.name + "_" + typeName (job.type) + "_" + Time::getCurrentTime().formatted ("%Y%m%d_%H%M"))).getFullPathName();
-    const auto o = unquote (ask ("Output folder [" + dflt + "]: "));
-    job.out = o.isEmpty() ? dflt : o;
-
-    File (job.out).createDirectory();
-    const File jf = File (job.out).getChildFile ("job.json");
-    jf.replaceWithText (JSON::toString (job.toVar()));
-    say ("Saved the setup to " + jf.getFullPathName() + " (re-run it with: smpl-capture --job \"" + jf.getFullPathName() + "\")");
-    h.inst.reset();
-    return runJob (job);
-}
 } // namespace cap
-
-int main (int argc, char** argv)
-{
-    ScopedJuceInitialiser_GUI juce;
-    StringArray args;
-    for (int i = 1; i < argc; ++i) args.add (String::fromUTF8 (argv[i]));
-    if (args.contains ("--yes")) { cap::gAuto = true; args.removeString ("--yes"); }
-
-    if (args.size() >= 1 && (args[0] == "-h" || args[0] == "--help"))
-    {
-        cap::say ("smpl-capture                        guided setup");
-        cap::say ("smpl-capture <plugin.vst3> [out]    guided setup for that plug-in");
-        cap::say ("smpl-capture --job job.json         re-run a saved setup");
-        cap::say ("smpl-capture --list <plugin.vst3>   list the plug-in's parameters");
-        cap::say ("options: --yes (accept defaults)  --npy (also write float32 .npy audio)  --realtime (render in real-time mode)");
-        return 0;
-    }
-    bool npy = args.contains ("--npy"), rt = args.contains ("--realtime");
-    args.removeString ("--npy"); args.removeString ("--realtime");
-    cap::gNpy = npy; cap::gRealtime = rt;
-
-    if (args.size() >= 2 && args[0] == "--list")
-    {
-        cap::Host h; String err;
-        if (! h.load (cap::unquote (args[1]), 48000, 512, false, err)) { cap::say ("Could not load: " + err); return 1; }
-        cap::listParams (h);
-        return 0;
-    }
-    if (args.size() >= 2 && args[0] == "--job")
-    {
-        const auto v = JSON::parse (File (cap::unquote (args[1])));
-        if (! v.isObject()) { cap::say ("Could not read " + args[1]); return 1; }
-        auto job = cap::Job::fromVar (v);
-        if (npy) job.npy = true;
-        if (rt) job.realtime = true;
-        if (args.size() >= 3) job.out = cap::unquote (args[2]);
-        return cap::runJob (job);
-    }
-    return cap::guided (args.isEmpty() ? String() : cap::unquote (args[0]));
-}

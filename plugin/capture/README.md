@@ -4,19 +4,23 @@ Plays test signals through a VST3 plug-in while stepping through the parameters 
 
 ## Running it
 
+Double-click **smpl-capture.exe**. The window walks through five steps:
+
+1. **Plug-in:** pick one of your installed VST3s (search the list), or browse to a `.vst3` anywhere.
+2. **Type:** Compression / dynamics, Saturation / tone, or Other.
+3. **Controls:** for each role, choose the plug-in parameter and the values to capture. Below that, set any other parameters you want held fixed.
+4. **Render:** how to step through the settings, sweeps, stems, sample rates and output folder. You can also save or load a setup here.
+5. **Run:** start the capture, with a progress bar and log. When it finishes, the report opens.
+
+It still works from a terminal for scripted runs:
+
 ```
-smpl-capture                        guided setup: pick an installed plug-in
-smpl-capture "C:\...\Plugin.vst3"   guided setup for that plug-in
-smpl-capture --job job.json         re-run a saved setup without questions
+smpl-capture --job job.json [out]   re-run a saved setup
 smpl-capture --list "Plugin.vst3"   print the plug-in's parameters
 ```
 
-Options:
-- `--npy`: also write float32 `.npy` copies of the audio.
-- `--realtime`: tell the plug-in it is rendering in real time.
-- `--yes`: accept every default.
+The steps in more detail:
 
-The guided setup asks:
 
 1. **What you're capturing:**
    1. Compression / dynamics

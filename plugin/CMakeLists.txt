@@ -78,8 +78,8 @@ endif()
 # SMPL Capture: renders test signals through any VST3 while stepping its parameters (training / modelling data)
 option(SMPL_CAPTURE "Build the smpl-capture tool" ON)
 if(SMPL_CAPTURE)
-    juce_add_console_app(smpl_capture PRODUCT_NAME "smpl-capture")
-    target_sources(smpl_capture PRIVATE capture/Capture.cpp)
+    juce_add_gui_app(smpl_capture PRODUCT_NAME "SMPL Capture" COMPANY_NAME "SMPL" VERSION 0.2.0)
+    target_sources(smpl_capture PRIVATE capture/CaptureApp.cpp)
     set_target_properties(smpl_capture PROPERTIES OUTPUT_NAME "smpl-capture")
     target_compile_definitions(smpl_capture PRIVATE
         JUCE_PLUGINHOST_VST3=1
@@ -92,5 +92,6 @@ if(SMPL_CAPTURE)
         juce::juce_audio_formats
         juce::juce_dsp
         juce::juce_cryptography
+        juce::juce_gui_extra
         juce::juce_recommended_config_flags)
 endif()
