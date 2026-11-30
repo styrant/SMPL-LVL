@@ -6,7 +6,12 @@ Plays test signals through a VST3 plug-in while stepping through the parameters 
 
 Double-click **smpl-capture.exe**. The window walks through five steps:
 
-1. **Plug-in:** pick one of your installed VST3s (search the list), or browse to a `.vst3` anywhere.
+1. **Plug-in:** pick from a searchable list of every VST3 effect on your system, made by a DAW-style scan. Waves plug-ins are listed by name, with no WaveShell step.
+   - **First run:** everything is scanned. That can take a few minutes with Waves installed.
+   - **Later runs:** only new or updated plug-ins are scanned, and the list is saved in your user app-data folder under `SMPL Capture\plugins.xml`.
+   - **Crash protection:** each file is scanned in a separate helper process, so a plug-in that crashes is listed as failed instead of closing the app.
+   - **Buttons:** *Rescan all* starts over and retries failed files; *Add file...* scans a `.vst3` from anywhere.
+   - **Saved setups:** a setup remembers the plug-in by its scan ID, and falls back to its name if an update moves the file.
 2. **Type:** Compression / dynamics, Saturation / tone, or Other.
 3. **Controls:** for each role, choose the plug-in parameter and the values to capture. Below that, set any other parameters you want held fixed.
 4. **Render:** how to step through the settings, sweeps, stems, sample rates and output folder. You can also save or load a setup here.

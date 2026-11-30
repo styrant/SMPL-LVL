@@ -117,7 +117,7 @@ struct RoleSel
 
 struct Job
 {
-    String plugin, pluginName;   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
+    String plugin, pluginName, pluginId;   // pluginId: identifier from the plug-in scan (preferred)   // pluginName: which plug-in inside a shell file (Waves); empty otherwise
     int type = other;
     std::vector<RoleSel> roles;
     String strategy = "grid";   // grid | random | oneAtATime
@@ -133,6 +133,7 @@ struct Job
         o->setProperty ("tool", String ("smpl-capture ") + kToolVersion);
         o->setProperty ("plugin", plugin);
         if (pluginName.isNotEmpty()) o->setProperty ("pluginName", pluginName);
+        if (pluginId.isNotEmpty()) o->setProperty ("pluginId", pluginId);
         o->setProperty ("type", typeName (type));
         Array<var> rs;
         for (auto& r : roles)
@@ -159,6 +160,7 @@ struct Job
         Job j;
         j.plugin = v["plugin"].toString();
         j.pluginName = v["pluginName"].toString();
+        j.pluginId = v["pluginId"].toString();
         const auto t = v["type"].toString();
         j.type = t == "compression" ? compression : t == "saturation" ? saturation : other;
         if (auto* rs = v["roles"].getArray())
@@ -242,6 +244,24 @@ struct Host
         }
         else if (types.size() > 1) { err = "this file is a shell with " + String ((int) types.size()) + " plug-ins: choose one"; return false; }
         else desc = types[0];
+        return instantiate (sr, block, realtime, err);
+    }
+
+    // load a plug-in found by the scan (works for plug-ins inside shells such as Waves' WaveShell)
+    bool loadDesc (const PluginDescription& d, double sr, int block, bool realtime, String& err)
+    {
+        desc = d;
+        if (! MessageManager::getInstance()->isThisTheMessageThread())
+        {
+            bool ok = false;
+            MessageManager::callSync ([&] { ok = instantiate (sr, block, realtime, err); });
+            return ok;
+        }
+        return instantiate (sr, block, realtime, err);
+    }
+
+    bool instantiate (double sr, int block, bool realtime, String& err)
+    {
         inst = fm.createPluginInstance (desc, sr, block, err);
         if (inst == nullptr) return false;
 
@@ -262,6 +282,182 @@ struct Host
     }
 
     const Array<AudioProcessorParameter*>& params() const { return inst->getParameters(); }
+};
+
+// ======================================================================= plug-in scan (DAW style)
+// Every plug-in file is scanned once, in a child process (a crashing plug-in can't take the app down), and every plug-in
+// inside it is stored on its own, so plug-ins inside shells (Waves) appear by name. Only new or changed files are rescanned.
+struct PluginCache
+{
+    KnownPluginList list;
+    std::map<String, int64> scanned;               // file -> modification time when scanned
+    std::map<String, std::pair<int64, String>> failed;   // file -> (modification time, reason)
+    CriticalSection lock;
+
+    static File dir() { return File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("SMPL Capture"); }
+    static File file() { return dir().getChildFile ("plugins.xml"); }
+    static bool exists() { return file().existsAsFile(); }
+
+    static int64 modTime (const String& path)
+    {
+        const File f (path);
+        int64 t = f.getLastModificationTime().toMilliseconds();
+        if (f.isDirectory())   // a .vst3 bundle: the binary inside changes on update, the folder may not
+            for (auto& e : RangedDirectoryIterator (f, true, "*", File::findFiles))
+                t = std::max (t, e.getModificationTime().toMilliseconds());
+        return t;
+    }
+
+    static StringArray installedFiles()
+    {
+        VST3PluginFormat f;
+        auto files = f.searchPathsForPlugins (f.getDefaultLocationsToSearch(), true, false);
+        files.sort (true);
+        return files;
+    }
+
+    void load()
+    {
+        ScopedLock sl (lock);
+        list.clear(); scanned.clear(); failed.clear();
+        if (auto x = parseXML (file()))
+        {
+            if (auto* k = x->getChildByName ("KNOWNPLUGINS")) list.recreateFromXml (*k);
+            if (auto* fs = x->getChildByName ("FILES"))
+                for (auto* e : fs->getChildIterator()) scanned[e->getStringAttribute ("path")] = e->getStringAttribute ("mod").getLargeIntValue();
+            if (auto* fs = x->getChildByName ("FAILED"))
+                for (auto* e : fs->getChildIterator()) failed[e->getStringAttribute ("path")] = { e->getStringAttribute ("mod").getLargeIntValue(), e->getStringAttribute ("reason") };
+        }
+    }
+    void save()
+    {
+        ScopedLock sl (lock);
+        XmlElement x ("SMPL_CAPTURE_PLUGINS");
+        if (auto k = list.createXml()) x.addChildElement (k.release());
+        auto* fs = x.createNewChildElement ("FILES");
+        for (auto& [p, t] : scanned) { auto* e = fs->createNewChildElement ("F"); e->setAttribute ("path", p); e->setAttribute ("mod", String (t)); }
+        auto* fl = x.createNewChildElement ("FAILED");
+        for (auto& [p, v] : failed) { auto* e = fl->createNewChildElement ("F"); e->setAttribute ("path", p); e->setAttribute ("mod", String (v.first)); e->setAttribute ("reason", v.second); }
+        dir().createDirectory();
+        x.writeTo (file());
+    }
+    bool needsScan (const String& path)
+    {
+        ScopedLock sl (lock);
+        const auto t = modTime (path);
+        if (auto it = scanned.find (path); it != scanned.end() && it->second == t) return false;
+        if (auto it = failed.find (path); it != failed.end() && it->second.first == t) return false;   // retried on a full rescan, or when the file changes
+        return true;
+    }
+    void forget (const String& path)
+    {
+        for (auto& d : list.getTypes()) if (d.fileOrIdentifier == path) list.removeType (d);
+        scanned.erase (path); failed.erase (path);
+    }
+    void setResult (const String& path, const Array<PluginDescription>& types)
+    {
+        ScopedLock sl (lock);
+        forget (path);
+        for (auto& d : types) list.addType (d);
+        scanned[path] = modTime (path);
+    }
+    void setFailed (const String& path, const String& reason)
+    {
+        ScopedLock sl (lock);
+        forget (path);
+        failed[path] = { modTime (path), reason };
+    }
+    // drop files that were uninstalled
+    void prune (const StringArray& installed)
+    {
+        ScopedLock sl (lock);
+        StringArray gone;
+        for (auto& [p, t] : scanned) if (! installed.contains (p) && ! File (p).exists()) gone.add (p);
+        for (auto& [p, v] : failed) if (! installed.contains (p) && ! File (p).exists()) gone.add (p);
+        for (auto& p : gone) forget (p);
+    }
+    // effects only, sorted by name
+    Array<PluginDescription> effects() const
+    {
+        auto t = list.getTypes();
+        Array<PluginDescription> out;
+        for (auto& d : t) if (! d.isInstrument) out.add (d);
+        std::sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.name.compareNatural (b.name) < 0; });
+        return out;
+    }
+};
+
+// child-process side: smpl-capture --scan-one <file> <out.xml>
+static int scanOneFile (const String& path, const File& out)
+{
+    AudioPluginFormatManager fm; addDefaultFormatsToManager (fm);
+    OwnedArray<PluginDescription> found;
+    for (int i = 0; i < fm.getNumFormats(); ++i)
+        if (fm.getFormat (i)->fileMightContainThisPluginType (path)) fm.getFormat (i)->findAllTypesForFile (found, path);
+    XmlElement x ("TYPES");
+    for (auto* d : found) if (auto e = d->createXml()) x.addChildElement (e.release());
+    return x.writeTo (out) ? 0 : 1;
+}
+
+// parent side: scans files one by one in child processes
+class Scanner final : public Thread
+{
+public:
+    Scanner (PluginCache& c, StringArray only = {}, bool full = false) : Thread ("plug-in scan"), cache (c), explicitFiles (std::move (only)), fullRescan (full) {}
+    ~Scanner() override { stopThread (15000); }
+    std::function<void (int done, int total, const String& current)> onProgress;   // called on the scan thread
+    std::function<void()> onFinished;
+    int failedCount = 0, scannedCount = 0;
+    static constexpr int kTimeoutMs = 10 * 60 * 1000;   // Waves shells can take minutes
+
+    void run() override
+    {
+        StringArray files = explicitFiles;
+        if (files.isEmpty())
+        {
+            files = PluginCache::installedFiles();
+            cache.prune (files);
+            if (fullRescan) { ScopedLock sl (cache.lock); cache.list.clear(); cache.scanned.clear(); cache.failed.clear(); }
+        }
+        StringArray todo;
+        for (auto& f : files) if (! explicitFiles.isEmpty() || fullRescan || cache.needsScan (f)) todo.add (f);
+        const auto exe = File::getSpecialLocation (File::currentExecutableFile);
+        const auto tmp = File::getSpecialLocation (File::tempDirectory).getChildFile ("smpl-capture-scan-" + String (Random::getSystemRandom().nextInt64()) + ".xml");
+        for (int i = 0; i < todo.size() && ! threadShouldExit(); ++i)
+        {
+            if (onProgress) onProgress (i, todo.size(), File (todo[i]).getFileNameWithoutExtension());
+            tmp.deleteFile();
+            ChildProcess cp;
+            String reason;
+            if (! cp.start (StringArray { exe.getFullPathName(), "--scan-one", todo[i], tmp.getFullPathName() }, 0)) reason = "couldn't start the scanner";
+            else
+            {
+                const uint32 t0 = Time::getMillisecondCounter();
+                while (cp.isRunning() && ! threadShouldExit() && Time::getMillisecondCounter() - t0 < (uint32) kTimeoutMs) Thread::sleep (100);
+                if (cp.isRunning()) { cp.kill(); reason = threadShouldExit() ? "scan stopped" : "timed out"; }
+                else if (cp.getExitCode() != 0) reason = "crashed while scanning (exit code " + String ((int) cp.getExitCode()) + ")";
+            }
+            if (threadShouldExit()) break;
+            Array<PluginDescription> types;
+            if (reason.isEmpty())
+            {
+                if (auto x = parseXML (tmp))
+                    for (auto* e : x->getChildIterator()) { PluginDescription d; if (d.loadFromXml (*e)) types.add (d); }
+                else reason = "the scanner returned nothing";
+            }
+            if (reason.isEmpty() && types.isEmpty()) reason = "no plug-in found in it";
+            if (reason.isEmpty()) { cache.setResult (todo[i], types); ++scannedCount; }
+            else { cache.setFailed (todo[i], reason); ++failedCount; }
+            cache.save();
+        }
+        tmp.deleteFile();
+        if (onProgress) onProgress (todo.size(), todo.size(), {});
+        if (onFinished) onFinished();
+    }
+private:
+    PluginCache& cache;
+    StringArray explicitFiles;
+    bool fullRescan;
 };
 
 static std::vector<File> findInstalledVst3()
@@ -1072,7 +1268,16 @@ static int runJob (Job job)
 
         Host h;
         String err;
-        if (! h.load (job.plugin, sr, job.block, job.realtime, err, job.pluginName)) { say ("Could not load the plug-in: " + err); return 1; }
+        bool ok = false;
+        if (job.pluginId.isNotEmpty())   // found by the scan
+        {
+            PluginCache pc; pc.load();
+            auto d = pc.list.getTypeForIdentifierString (job.pluginId);
+            if (d == nullptr && job.pluginName.isNotEmpty())   // the file moved (e.g. a Waves update renames its shell): match by name
+                for (auto& t : pc.list.getTypes()) if (t.name == job.pluginName) { d = std::make_unique<PluginDescription> (t); break; }
+            if (d != nullptr) ok = h.loadDesc (*d, sr, job.block, job.realtime, err);
+        }
+        if (! ok && ! h.load (job.plugin, sr, job.block, job.realtime, err, job.pluginName)) { say ("Could not load the plug-in: " + err); return 1; }
         const auto& ps = h.params();
         for (auto& r : job.roles)
         {

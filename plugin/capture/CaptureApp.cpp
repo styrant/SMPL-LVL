@@ -61,7 +61,7 @@ static void styleLabel (Label& l, float size, Colour c, bool bold = false)
 struct State
 {
     cap::Host host;               // the plug-in as loaded for the UI (parameter names, value text)
-    String pluginPath, pluginName;   // pluginName: the plug-in inside a shell file (Waves)
+    String pluginPath, pluginName, pluginId;   // pluginName: the plug-in inside a shell file (Waves)
     int type = 0;                 // 0 = not chosen yet
     std::function<void()> changed;
     bool loaded() const { return host.inst != nullptr; }
@@ -69,140 +69,167 @@ struct State
 };
 
 // ======================================================================= step 1: plug-in
-class PluginPage final : public Component, private ListBoxModel
+class PluginPage final : public Component, private ListBoxModel, private Timer
 {
 public:
     explicit PluginPage (State& s) : st (s)
     {
         styleLabel (title, 20, col::ink, true); title.setText ("Choose a plug-in", dontSendNotification);
         styleLabel (sub, 13, col::dim);
-        search.setTextToShowWhenEmpty ("Search", col::dim); centre (search);
+        sub.setText ("Every scanned VST3 effect, Waves plug-ins included. The list is kept between launches; new or updated plug-ins are scanned automatically.", dontSendNotification);
+        search.setTextToShowWhenEmpty ("Search by name or maker", col::dim); centre (search);
         search.onTextChange = [this] { refilter(); };
         list.setModel (this); list.setRowHeight (26);
-        browse.onClick = [this] { browseFor(); };
-        backToFiles.onClick = [this] { leaveShell(); };
+        addFile.onClick = [this] { browseFor(); };
+        rescan.onClick = [this] { startScan (true, {}); };
         styleLabel (info, 13, col::ink); info.setJustificationType (Justification::topLeft);
-        for (Component* c : { (Component*) &title, (Component*) &sub, (Component*) &search, (Component*) &list, (Component*) &browse, (Component*) &info }) addAndMakeVisible (c);
-        addChildComponent (backToFiles);
-        all = cap::findInstalledVst3();
-        leaveShell();
+        styleLabel (scanText, 12, col::dim);
+        styleLabel (failedText, 12, col::warn);
+        for (Component* c : std::initializer_list<Component*> { &title, &sub, &search, &list, &addFile, &rescan, &info, &scanText, &bar, &failedText }) addAndMakeVisible (c);
+        cache.load();
+        refilter();
+        const bool first = ! cap::PluginCache::exists();
+        startScan (first, {});   // first run: everything; later: only new or changed files
     }
+    ~PluginPage() override { if (scanner) scanner->stopThread (15000); }
+
     void resized() override
     {
         auto r = getLocalBounds();
-        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (24)); r.removeFromTop (10);
+        title.setBounds (r.removeFromTop (30)); sub.setBounds (r.removeFromTop (36)); r.removeFromTop (6);
         auto top = r.removeFromTop (30);
-        browse.setBounds (top.removeFromRight (120)); top.removeFromRight (8);
-        if (backToFiles.isVisible()) { backToFiles.setBounds (top.removeFromLeft (150)); top.removeFromLeft (8); }
-        search.setBounds (top);
+        rescan.setBounds (top.removeFromRight (110)); top.removeFromRight (8);
+        addFile.setBounds (top.removeFromRight (110)); top.removeFromRight (8); search.setBounds (top);
         r.removeFromTop (8);
-        info.setBounds (r.removeFromBottom (70)); r.removeFromBottom (8);
+        info.setBounds (r.removeFromBottom (40));
+        failedText.setBounds (r.removeFromBottom (20));
+        auto sc = r.removeFromBottom (24);
+        bar.setBounds (sc.removeFromRight (220).reduced (0, 4)); sc.removeFromRight (10); scanText.setBounds (sc);
+        r.removeFromBottom (6);
         list.setBounds (r);
     }
 
-private:
-    bool inShell() const { return shellPath.isNotEmpty(); }
-    static bool looksLikeShell (const File& f) { return f.getFileName().startsWithIgnoreCase ("WaveShell"); }
+    // load a plug-in by its scan identifier (used when loading a saved setup)
+    bool selectById (const String& id)
+    {
+        if (auto d = cache.list.getTypeForIdentifierString (id)) { load (*d); return true; }
+        return false;
+    }
+    void loadFile (const String& path, const String& name)   // setups saved before the scan existed
+    {
+        for (auto& d : all) if (d.fileOrIdentifier == path && (name.isEmpty() || d.name.equalsIgnoreCase (name))) { load (d); return; }
+        for (auto& d : all) if (name.isNotEmpty() && d.name.equalsIgnoreCase (name)) { load (d); return; }   // the file moved
+        status ("That plug-in isn't in the scanned list yet. Rescan, or use Add file.", col::warn);
+    }
 
-    int getNumRows() override { return inShell() ? (int) shownSubs.size() : shown.size(); }
+private:
+    int getNumRows() override { return shown.size(); }
     void paintListBoxItem (int row, Graphics& g, int w, int h, bool sel) override
     {
-        if (row >= getNumRows()) return;
+        if (row >= shown.size()) return;
+        const auto& d = shown.getReference (row);
         if (sel) { g.setColour (col::acc.withAlpha (0.25f)); g.fillRect (0, 0, w, h); }
-        String left, right;
-        if (inShell()) { const auto& d = subs[(size_t) shownSubs[(size_t) row]]; left = d.name; right = d.manufacturerName + "  " + d.version; }
-        else { left = shown[row].getFileNameWithoutExtension(); right = looksLikeShell (shown[row]) ? "shell: open to pick one of its plug-ins" : shown[row].getParentDirectory().getFullPathName(); }
         g.setColour (col::ink); g.setFont (font (13.5f));
-        g.drawText (left, 10, 0, w - 20, h, Justification::centredLeft);
-        g.setColour (col::dim); g.setFont (font (11));
-        g.drawText (right, w / 2, 0, w / 2 - 10, h, Justification::centredRight);
+        g.drawText (d.name, 10, 0, w / 2, h, Justification::centredLeft);
+        g.setColour (col::dim); g.setFont (font (12));
+        g.drawText (d.manufacturerName, w / 2, 0, w / 4, h, Justification::centredLeft);
+        g.setFont (font (11));
+        g.drawText (File (d.fileOrIdentifier).getFileNameWithoutExtension(), w * 3 / 4, 0, w / 4 - 10, h, Justification::centredRight);
     }
-    void selectedRowsChanged (int row) override
-    {
-        if (row < 0 || row >= getNumRows()) return;
-        if (inShell()) load (shellPath, subs[(size_t) shownSubs[(size_t) row]].name);
-        else open (shown[row].getFullPathName());
-    }
+    void selectedRowsChanged (int row) override { if (row >= 0 && row < shown.size()) load (shown[row]); }
 
     void refilter()
     {
+        all = cache.effects();
         const auto q = search.getText();
-        if (inShell())
-        {
-            shownSubs.clear();
-            for (size_t i = 0; i < subs.size(); ++i) if (q.isEmpty() || subs[i].name.containsIgnoreCase (q)) shownSubs.push_back ((int) i);
-        }
-        else
-        {
-            shown.clear();
-            for (auto& f : all) if (q.isEmpty() || f.getFileName().containsIgnoreCase (q)) shown.add (f);
-            if (all.empty()) info.setText ("No VST3 plug-ins found in the standard folders. Use Browse.", dontSendNotification);
-        }
+        shown.clear();
+        for (auto& d : all) if (q.isEmpty() || d.name.containsIgnoreCase (q) || d.manufacturerName.containsIgnoreCase (q)) shown.add (d);
         list.deselectAllRows(); list.updateContent(); list.repaint();
+        int nf = 0; String names;
+        { ScopedLock sl (cache.lock); nf = (int) cache.failed.size(); for (auto& [p, v] : cache.failed) names << File (p).getFileName() << ": " << v.second << "\n"; }
+        failedText.setText (nf > 0 ? String (nf) + " file(s) couldn't be scanned (hover for details). Rescan retries them." : String(), dontSendNotification);
+        failedText.setTooltip (names.trim());
+        if (! scanning && all.isEmpty()) status ("No VST3 effects found. Use Add file to scan one from anywhere.", col::dim);
+        else if (info.getText().startsWith ("No VST3")) status ({}, col::dim);
     }
-    void leaveShell()
+    void startScan (bool full, StringArray only)
     {
-        shellPath = {}; subs.clear(); shownSubs.clear();
-        sub.setText ("Installed VST3 plug-ins. Search, pick one, or browse to a .vst3 anywhere. Waves plug-ins are inside a WaveShell file: open it, then pick.", dontSendNotification);
-        backToFiles.setVisible (false); search.clear(); refilter(); resized();
+        if (scanning) return;
+        scanning = true; progress = 0;
+        rescan.setEnabled (false); addFile.setEnabled (false);
+        scanText.setText (full && only.isEmpty() ? (cap::PluginCache::exists() ? "Rescanning all plug-ins..." : "First run: scanning your plug-ins. Waves shells can take a few minutes.")
+                                                 : "Checking for new plug-ins...", dontSendNotification);
+        scanner = std::make_unique<cap::Scanner> (cache, only, full);
+        SafePointer<PluginPage> self (this);
+        scanner->onProgress = [self] (int done, int total, const String& cur)
+        {
+            MessageManager::callAsync ([self, done, total, cur]
+            {
+                if (self == nullptr) return;
+                self->progress = total > 0 ? (double) done / total : 1.0;
+                if (cur.isNotEmpty()) self->scanText.setText ("Scanning " + String (done + 1) + " of " + String (total) + ":  " + cur, dontSendNotification);
+                self->refilter();
+            });
+        };
+        scanner->onFinished = [self] { MessageManager::callAsync ([self] { if (self != nullptr) self->scanDone(); }); };
+        scanner->startThread();
+        bar.setVisible (true);
+    }
+    void scanDone()
+    {
+        scanning = false;
+        const int n = scanner ? scanner->scannedCount : 0, nf = scanner ? scanner->failedCount : 0;
+        scanner.reset();
+        cache.load();
+        rescan.setEnabled (true); addFile.setEnabled (true); bar.setVisible (false);
+        scanText.setText (String (cache.effects().size()) + " effects" + (n + nf > 0 ? "  (scanned " + String (n) + " file(s) just now" + (nf > 0 ? ", " + String (nf) + " failed" : String()) + ")" : String()), dontSendNotification);
+        refilter();
     }
     void browseFor()
     {
-        chooser = std::make_unique<FileChooser> ("Choose a VST3 plug-in", File(), "*.vst3");
+        chooser = std::make_unique<FileChooser> ("Add a VST3 plug-in", File(), "*.vst3");
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectDirectories,
-                              [this] (const FileChooser& fc) { if (fc.getResult() != File()) open (fc.getResult().getFullPathName()); });
-    }
-    // a file: load it directly, or list what's inside when it holds several plug-ins (a shell)
-    void open (const String& path)
-    {
-        status ("Scanning " + File (path).getFileNameWithoutExtension() + " ...", col::dim);
-        MessageManager::callAsync ([this, path]
-        {
-            auto types = st.host.typesIn (path);
-            if (types.empty()) { status ("No plug-in found in " + File (path).getFileName() + ". If it's a Waves plug-in, check that it's activated in Waves Central.", col::warn); return; }
-            if (types.size() == 1) { load (path, {}); return; }
-            shellPath = path; subs = types;
-            sub.setText (File (path).getFileNameWithoutExtension() + " holds " + String ((int) subs.size()) + " plug-ins. Search and pick one.", dontSendNotification);
-            backToFiles.setVisible (true); search.clear(); refilter(); resized();
-            status ("Pick a plug-in from " + File (path).getFileNameWithoutExtension() + ".", col::dim);
-        });
+                              [this] (const FileChooser& fc) { if (fc.getResult() != File()) { search.setText (fc.getResult().getFileNameWithoutExtension()); startScan (false, { fc.getResult().getFullPathName() }); } });
     }
     void status (const String& t, Colour c) { info.setColour (Label::textColourId, c); info.setText (t, dontSendNotification); }
-public:
-    void load (const String& path, const String& name)
+    void timerCallback() override {}
+
+    void load (const PluginDescription& d)
     {
-        status ("Loading " + (name.isNotEmpty() ? name : File (path).getFileNameWithoutExtension()) + " ...", col::dim);
-        MessageManager::callAsync ([this, path, name]   // let the label paint first
+        status ("Loading " + d.name + " ...", col::dim);
+        MessageManager::callAsync ([this, d]   // let the label paint first
         {
             st.host.release();
             String err;
-            if (st.host.load (path, 48000, 512, false, err, name))
+            if (st.host.loadDesc (d, 48000, 512, false, err))
             {
-                st.pluginPath = path; st.pluginName = name;
-                status (st.host.desc.name + " " + st.host.desc.version + " by " + st.host.desc.manufacturerName + "\n"
+                st.pluginPath = d.fileOrIdentifier; st.pluginName = d.name; st.pluginId = d.createIdentifierString();
+                status (d.name + " " + d.version + " by " + d.manufacturerName + "\n"
                         + String (st.host.params().size()) + " parameters, " + String (st.host.numIn) + " in / " + String (st.host.numOut)
                         + " out, latency " + String (st.host.inst->getLatencySamples()) + " samples", col::ink);
             }
             else
             {
-                st.pluginPath = {}; st.pluginName = {};
-                status ("Couldn't load it: " + err, col::warn);
+                st.pluginPath = {}; st.pluginName = {}; st.pluginId = {};
+                status ("Couldn't load it: " + err + (d.manufacturerName.containsIgnoreCase ("waves") ? "  (check it's activated in Waves Central)" : ""), col::warn);
             }
             if (st.changed) st.changed();
         });
     }
-private:
+
     State& st;
-    Label title, sub, info;
+    cap::PluginCache cache;
+    std::unique_ptr<cap::Scanner> scanner;
+    bool scanning = false;
+    double progress = 0;
+    Label title, sub, info, scanText, failedText;
     TextEditor search;
     ListBox list;
-    TextButton browse { "Browse..." }, backToFiles { "< All plug-ins" };
-    std::vector<File> all;
-    Array<File> shown;
-    String shellPath;
-    std::vector<PluginDescription> subs;
-    std::vector<int> shownSubs;
+    ProgressBar bar { progress };
+    TextButton addFile { "Add file..." }, rescan { "Rescan all" };
+    Array<PluginDescription> all, shown;
     std::unique_ptr<FileChooser> chooser;
+    TooltipWindow tips { this };
 };
 
 // ======================================================================= step 2: type
@@ -659,7 +686,7 @@ private:
         cap::Job j;
         if (! st.loaded()) { err = "Choose a plug-in first."; return j; }
         if (st.type == 0) { err = "Choose what you're capturing."; return j; }
-        j.plugin = st.pluginPath; j.pluginName = st.pluginName; j.type = st.type;
+        j.plugin = st.pluginPath; j.pluginName = st.pluginName; j.pluginId = st.pluginId; j.type = st.type;
         auto* ps = st.params();
         for (auto& row : controls.rows)
         {
@@ -747,7 +774,7 @@ private:
             const auto v = JSON::parse (fc.getResult());
             if (! v.isObject()) return;
             pending = cap::Job::fromVar (v);
-            plugin.load (pending.plugin, pending.pluginName);
+            if (! plugin.selectById (pending.pluginId)) plugin.loadFile (pending.plugin, pending.pluginName);
             MessageManager::callAsync ([this] { MessageManager::callAsync ([this] { applyPending(); }); });   // after the plug-in has loaded
         });
     }
@@ -829,6 +856,12 @@ public:
     {
         StringArray args = getCommandLineParameterArray();
         // scripted use (CI): run a saved setup or list parameters, then quit
+        if (const int sc = args.indexOf ("--scan-one"); sc >= 0 && sc + 2 < args.size())   // child process of the plug-in scan
+        {
+            setApplicationReturnValue (cap::scanOneFile (args[sc + 1], File (args[sc + 2])));
+            quit();
+            return;
+        }
         if (args.contains ("--job") || args.contains ("--list"))
         {
             int rc = 0;
