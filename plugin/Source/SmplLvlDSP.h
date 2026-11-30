@@ -168,7 +168,7 @@ public:
     {
         for (auto& b : det) b.reset();
         ms = 0; g = 0; lastL = -120; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
-        cEf = cEs = 0; cGr = 0; cNet = 0; learnT = 0; fade = 1; orderInit = false;
+        cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
         for (auto& c : kWet) for (auto& b : c) b.reset();
@@ -219,7 +219,7 @@ public:
 
         const bool shOn = p.shape > 0;
         const bool compOn = p.compDb > 0.05f;
-        if (! compOn) { cEf = cEs = 0; cGr = 0; cNet = 0; }
+        if (! compOn) { cEf = 0; cEs = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
         const double mbStep = 1.0 / (0.02 * sr), matchA = 1 - std::exp (-1.0 / (0.3 * sr));   // 20 ms A/B crossfade
@@ -467,37 +467,43 @@ private:
     }
 
     // ---------------- one-knob compressor ----------------
-    // Fitted to reference renders (analysis/fit_comp*.py): drive D into a very wide soft knee that ends in
-    // near-limiting just under 0 dBFS; linked sample-peak detector with instant attack and a two-stage,
-    // program-dependent release (fast stage + a slow stage that builds up while compressing).
-    // Built-in makeup = +D. Auto gain removes the boost a typical (levelled) vocal would get at this setting.
-    static constexpr double kCompT = -1.62, kCompR = 35.5, kCompW = 40.85;
-    static constexpr double kCompFastRel = 0.0115, kCompSlowCharge = 0.55, kCompSlowRel = 0.235;
-    // Auto gain reference: net gain at this detector level is removed (loudness-matched on a levelled vocal).
-    static constexpr double kAutoRefPeakDb = -12.0;   // calibrated so a levelled vocal keeps its loudness
-    static double autoMakeup (double D) { return D - compCurve (kAutoRefPeakDb + D); }
-    double cEf = 0, cEs = 0, cGr = 0, cNet = 0;
-
-    static double compCurve (double P)
+    // One-knob compressor, calibrated against a 20-setting capture of the reference (static curve fitted to 0.003 dB;
+    // dynamics fitted to its 1 ms gain envelope on steps, holds, bursts, noise and a vocal: 0.53 dB RMS overall).
+    //   static:   out = G*a / (1 + (G-1)*a)  on the detected peak amplitude a, G = 10^(D/20): a smooth limit with a
+    //             fixed point at 0 dBFS, so full-scale peaks stay at full scale at every setting
+    //   detector: linked sample peak held for 4.4 ms (steady on tones above ~230 Hz), then a slow stage in dB that
+    //             charges while the level stays up (0.22 s) and releases at 0.61 s x (D/18)^-0.44
+    //             (slower at lighter settings, like the reference); release-only 7 ms smoothing in dB
+    //             gives the soft start. Short peaks release fast, long holds release slowly (program-dependent).
+    static constexpr double kCompHoldS = 0.0044, kCompFastRelS = 0.0001, kCompChargeS = 0.2152, kCompSlowRelS = 0.6131, kCompSlowRelExp = -0.437,
+                            kCompSmoothS = 0.0071, kCompTrimDb = -0.112;
+    // Auto gain reference: net gain at this peak level is removed (loudness-matched on a levelled vocal).
+    static constexpr double kAutoRefPeakDb = -12.0;
+    static double compGainDb (double peakDb, double D)
     {
-        const double o = P - kCompT;
-        if (2 * o < -kCompW) return 0;
-        if (2 * o > kCompW) return o * (1 - 1 / kCompR);
-        return (1 - 1 / kCompR) * (o + kCompW / 2) * (o + kCompW / 2) / (2 * kCompW);
+        const double G = std::pow (10.0, D / 20), a = std::pow (10.0, peakDb / 20);
+        return 20 * std::log10 (G / (1 + (G - 1) * a));
     }
+    static double autoMakeup (double D) { return compGainDb (kAutoRefPeakDb, D); }
+    double cEf = 0, cEs = -120, cE2 = -120, cGr = 0, cNet = 0;
+    int cHold = 0;
 
     inline double compressor (const double* y, int numCh, const Params& p)
     {
         const double D = p.compDb;
         double pk = 0;
         for (int c = 0; c < numCh; ++c) pk = std::max (pk, std::abs (y[c]));   // linked: louder channel wins
-        const double e = pk * std::pow (10.0, D / 20);
-        cEf = e > cEf ? e : cEf * std::exp (-1.0 / (kCompFastRel * sr));
-        cEs = cEf > cEs ? cEs + (cEf - cEs) * (1 - std::exp (-1.0 / (kCompSlowCharge * sr)))
-                        : cEs * std::exp (-1.0 / (kCompSlowRel * sr));
-        cGr = compCurve (20 * std::log10 (std::max (cEf, cEs) + 1e-12));
-        double net = D - cGr;
-        if (p.compAutoGain) net -= autoMakeup (D);   // fixed compensation: no tracking, so no pumping
+        if (pk >= cEf) { cEf = pk; cHold = (int) (kCompHoldS * sr); }
+        else if (cHold > 0) --cHold;
+        else cEf *= std::exp (-1.0 / (kCompFastRelS * sr));
+        const double fd = 20 * std::log10 (cEf + 1e-9);
+        cEs += (fd - cEs) * (fd > cEs ? 1.0 / (kCompChargeS * sr) : 1.0 / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr));
+        const double m = std::max (fd, cEs);
+        cE2 = m > cE2 ? m : cE2 + (m - cE2) / (kCompSmoothS * sr);
+        const double gain = compGainDb (cE2, D);
+        cGr = D - gain;
+        double net = gain + kCompTrimDb * std::min (1.0, D / 2);   // the reference's small output trim, faded in from 0
+        if (p.compAutoGain) net -= autoMakeup (D);                  // fixed compensation: no tracking, so no pumping
         cNet = net;
         return std::pow (10.0, net / 20);
     }
