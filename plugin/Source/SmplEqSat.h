@@ -199,6 +199,7 @@ public:
         }
         for (auto& v : h) v /= sum;
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
+        moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
         fadeStep = 1.0 / (0.020 * sr);
         dcR = std::exp (-2 * 3.14159265358979323846 * 5.0 / sr); cleanA = tubeA = -1;
@@ -219,15 +220,21 @@ public:
 
     int latency() const { return kLatency; }
 
-    inline void process (double* x, int numCh, float amount, int mode)
+    // trimDb: drive into the curve only (the curve's output is scaled back, so it changes grit, not level; CLASS A / MODEL B:
+    // after their level stage). mix: wet/dry blend against the latency-matched dry (no filtering on it, so no comb filtering).
+    inline void process (double* x, int numCh, float amount, int mode, float trimDb = 0, float mix = 1)
     {
         const double a = std::clamp ((double) amount, 0.0, 1.0);
+        const double trimT = std::pow (10.0, std::clamp ((double) trimDb, -24.0, 24.0) / 20), mixT = std::clamp ((double) mix, 0.0, 1.0);
+        const bool trimMoving = std::abs (trimT - trimG) > 1e-4 * trimT;
+        trimG += (trimT - trimG) * aMix; mixG += (mixT - mixG) * aMix;
         double eIn = 0, eOut = 0;
         // mode change: 10 ms crossfade from the old curve to the new one (an instant swap clicks)
         if (mode != curMode) { prevMode = curMode < 0 ? mode : curMode; curMode = mode; fade = prevMode == mode ? 1.0 : 0.0; }
         const bool fading = fade < 1.0;
         const double wNew = fading ? fade : 1.0;
         auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : m == tube ? tubeShape (u) : (m == classA || m == modelB) ? classAShape (u, caGain[(size_t) c]) : shape (u, a, m); };
+        auto shT = [&] (int m, double u, int c) { return sh (m, u * trimG, c) / trimG; };
         auto isCa = [] (int m) { return m == classA || m == modelB; };
         const bool caOn = isCa (mode) || (fading && isCa (prevMode));
         if (caOn) setClassA (a, isCa (mode) ? mode - classA : prevMode - classA);
@@ -250,7 +257,7 @@ public:
             if (mode == tube || (fading && prevMode == tube)) setTube (a);
             for (int ph = 0; ph < 2; ++ph)
             {
-                Z[(size_t) zpos[(size_t) c]] = fading ? sh (prevMode, up[ph], c) * (1 - wNew) + sh (mode, up[ph], c) * wNew : sh (mode, up[ph], c);
+                Z[(size_t) zpos[(size_t) c]] = fading ? shT (prevMode, up[ph], c) * (1 - wNew) + shT (mode, up[ph], c) * wNew : shT (mode, up[ph], c);
                 zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kTaps;
             }
             double y = 0;
@@ -274,16 +281,24 @@ public:
         if (fading) fade = std::min (1.0, fade + fadeStep);
 
         // automatic level compensation (slow, only while there is signal)
-        pin += (eIn - pin) * aLev; pout += (eOut - pout) * aLev;
+        // while the drive is moving the level match runs ~12x faster (fast drive moves otherwise jump in level for ~1 s)
+        if (std::abs (a - lastA) > 1e-6 || fading || trimMoving) move = 1.0; else move *= moveDecay;
+        lastA = a;
+        const double rate = aLev * (1 + 11 * move);
+        pin += (eIn - pin) * rate; pout += (eOut - pout) * rate;
         const bool wide = mode == clean || mode == tube || mode == classA || mode == modelB;   // CLEAN/TUBE swing more: +18 dB quiet to -18 dB loud at full drive
         const double lo = wide ? 1.0 / 16 : 0.25, hi = wide ? 16.0 : 4.0;
-        if (pin > 1e-7 && a > 0.001) comp += (std::clamp (std::sqrt (pin / (pout + 1e-12)), lo, hi) - comp) * aLev * 4;
+        if (pin > 1e-7 && a > 0.001) comp += (std::clamp (std::sqrt (pin / (pout + 1e-12)), lo, hi) - comp) * rate * 4;
         else comp += (1 - comp) * aLev;
         if (comp < lo || comp > hi) comp += (std::clamp (comp, lo, hi) - comp) * fadeStep * 2;   // a mode change glides into the new range (an instant clamp clicks)
         // at 0 the module is bit-transparent (plain delay); 10 ms crossfade when the knob leaves/returns to 0
         active += ((a > 0 ? 1.0 : 0.0) - active) * aMix;
         if (active < 1e-4 && a <= 0) active = 0;
-        for (int c = 0; c < numCh; ++c) x[c] = active <= 0 ? dryOut[(size_t) c] : x[c] * comp * active + dryOut[(size_t) c] * (1 - active);
+        for (int c = 0; c < numCh; ++c)
+        {
+            const double d = dryOut[(size_t) c], v = d + mixG * (x[c] * comp - d);
+            x[c] = active <= 0 ? d : d + active * (v - d);
+        }
     }
 
     // static transfer curve (for the UI)
@@ -374,6 +389,9 @@ private:
         const auto& L = kClassA[set][i]; const auto& R = kClassA[set][i + 1];
         caG = std::pow (10.0, (L.gDb + (R.gDb - L.gDb) * t) / 20); caB = L.b + (R.b - L.b) * t; caK = std::pow (10.0, (L.kDb + (R.kDb - L.kDb) * t) / 20);
         caS0 = sClip (caB);
+        // unity small-signal gain at every drive: the fitted make-up (kDb) swings ~4-8 dB with drive, which the slow level match
+        // only removes after ~1 s, so a fast drive move came out loud and crispy. Level match normalises anyway, so the settled sound is the same.
+        caK = 2e-4 / (caG * (sClip (caB + 1e-4) - sClip (caB - 1e-4)));
         caWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%: fade in over the first 20%
         const double ac = std::clamp (a, 0.0, 1.0);   // measured timing: Mod ~30 ms attack, 115-175 ms release; Rec 26 -> 1 ms attack, 48 -> 147 ms release
         const double relS = set == 0 ? 0.115 + 0.06 * ac : 0.048 + 0.10 * ac, atkS = set == 0 ? 0.030 : std::max (0.001, 0.026 - 0.037 * ac);
@@ -423,7 +441,7 @@ private:
     }
 
     static constexpr int kHist = 32;
-    double sr = 48000, aLev = 0.001, aMix = 0.01, pin = 1e-9, pout = 1e-9, comp = 1, active = 0;
+    double sr = 48000, aLev = 0.001, aMix = 0.01, pin = 1e-9, pout = 1e-9, comp = 1, active = 0, lastA = 0, move = 0, moveDecay = 0.9999, trimG = 1, mixG = 1;
     std::array<double, kMaxCh> dryOut {};
     std::array<double, kTaps> h {};
     std::array<std::array<double, kHist>, kMaxCh> xh {};

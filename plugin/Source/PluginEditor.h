@@ -83,7 +83,7 @@ private:
     std::unique_ptr<ui::Readout> levelRead, eqRead;
     std::unique_ptr<ui::LowCutSlider> lowCut;
     std::unique_ptr<ui::GateFader> gate, compF, satF;
-    std::unique_ptr<ui::Knob> level, shape, deessAmt, deessThr;
+    std::unique_ptr<ui::Knob> level, shape, deessAmt, deessThr, satTrim, satMix;
     std::unique_ptr<ui::ModeSwitch> toneSel, satSel, compSel, eqSel, deessMode, airSel;
     std::array<std::unique_ptr<ui::DeltaBtn>, smpl::kNumModules> deltaBtns;
     std::array<std::unique_ptr<ui::PowerToggle>, smpl::kNumModules> powerBtns;

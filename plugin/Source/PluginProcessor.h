@@ -10,7 +10,7 @@ namespace ids
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
-                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", delta = "delta";
+                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta";
     // per-module power (indexed by smpl::Module id)
     inline const char* moduleOn (int id)
     {
@@ -83,7 +83,7 @@ private:
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar;
         std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessMode; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
         std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz; std::atomic<float>* eqChar;
-        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* eqAir; std::atomic<float>* airMode;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix; std::atomic<float>* eqAir; std::atomic<float>* airMode;
     } raw {};
     std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
     std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };

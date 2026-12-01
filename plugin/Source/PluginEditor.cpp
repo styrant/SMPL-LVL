@@ -62,6 +62,7 @@ public:
 
     int size = 0;              // explicit diameter (0 = default)
     bool showLabel = true;     // false: the chain slot draws the title
+    bool bipolar = false;      // arc grows from the centre (e.g. a +/- dB trim)
     int knobSize() const { return size > 0 ? size : (big ? 128 : 74); }
 
     void paint (Graphics& g) override
@@ -69,7 +70,7 @@ public:
         const float s = (float) knobSize();
         const auto r = Rectangle<float> ((getWidth() - s) / 2.0f, showLabel ? 9.0f : (getHeight() - s) / 2.0f, s, s);
         const auto c = r.getCentre();
-        const float stroke = big ? 6.0f : (s < 60 ? 3.5f : 4.0f), rad = s / 2 + (s < 60 ? 3 : 4);
+        const float stroke = big ? 6.0f : (s < 40 ? 2.5f : s < 60 ? 3.5f : 4.0f), rad = s / 2 + (s < 40 ? 2.5f : s < 60 ? 3 : 4);
 
         // body
         g.setGradientFill (ColourGradient (th().knobA, c.x, r.getY() + s * 0.35f, th().knobB, c.x, r.getBottom() + s * 0.2f, true));
@@ -82,9 +83,11 @@ public:
         Path bgArc; bgArc.addCentredArc (c.x, c.y, rad, rad, 0, a0, a1, true);
         g.setColour (th().edge);
         g.strokePath (bgArc, PathStrokeType (stroke, PathStrokeType::curved, PathStrokeType::rounded));
-        if (norm > 0.002f)
+        const float from = bipolar ? 0.5f : 0.0f;
+        if (std::abs (norm - from) > 0.002f)
         {
-            Path fg; fg.addCentredArc (c.x, c.y, rad, rad, 0, a0, a0 + (a1 - a0) * norm, true);
+            const float b0 = a0 + (a1 - a0) * std::min (from, norm), b1 = a0 + (a1 - a0) * std::max (from, norm);
+            Path fg; fg.addCentredArc (c.x, c.y, rad, rad, 0, b0, b1, true);
             g.setColour (th().acc);
             g.strokePath (fg, PathStrokeType (stroke, PathStrokeType::curved, PathStrokeType::rounded));
         }
@@ -97,9 +100,16 @@ public:
             g.drawLine (Line<float> (c + dir * (rad + 5), c + dir * (rad + 9)), 1.5f);
         }
 
+        if (s < 40)   // mini knob: no number inside; the caption shows the value while hovered or dragged
+        {
+            const bool show = dragging || isMouseOverOrDragging();
+            g.setFont (uiFont (10.0f, show)); g.setColour (show ? th().ink : th().dim);
+            g.drawText (show ? fmt (norm) : label.toUpperCase(), Rectangle<float> (0, r.getBottom() + 6, (float) getWidth(), 14), Justification::centred);
+            return;
+        }
         // value
         g.setColour (th().ink);
-        g.setFont (uiFont (big ? 26.0f : (s < 60 ? 12.0f : 13.0f), true));
+        g.setFont (uiFont (big ? 26.0f : (s < 40 ? 11.0f : s < 60 ? 12.0f : 13.0f), true));
         g.drawText (fmt (norm), r, Justification::centred);
         if (! showLabel) return;
 
@@ -1619,6 +1629,14 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         return StringArray { f (ids::eqLow), f (ids::eqMid), f (ids::eqHigh) };   // AIR's amount reads from its fader
     };
     satF = std::make_unique<ui::GateFader> (*this, *s.getParameter (ids::sat), [] (float v) { return v < 0.05f ? String ("OFF") : String (roundToInt (v)); }, 0.0f);
+    auto mkMini = [this] (RangedAudioParameter& prm, String lbl, Knob::Fmt f, std::vector<float> det)
+    {
+        auto k = std::make_unique<Knob> (*this, prm, lbl, false, std::move (f), std::move (det));
+        k->size = 18; k->setRepaintsOnMouseActivity (true); return k;   // small knob with its label underneath
+    };
+    satTrim = mkMini (*s.getParameter (ids::satTrim), "Trim", [] (float n) { return String (roundToInt (n * 24 - 12)) + " dB"; }, { 0.5f });
+    satTrim->bipolar = true;
+    satMix  = mkMini (*s.getParameter (ids::satMix), "Mix", [] (float n) { return String (roundToInt (n * 100)); }, {});
     satSel = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::satMode), StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" }, StringArray { "soft tube-style (measured)", "2nd harmonic", "3rd harmonic", "hard, parallel", "clean tube, odd-only (measured)", "class-A vocal strip: level, 2nd harmonic, air (measured)", "class-A strip, Rec: faster level, brighter (measured)" });
 
     // ---- chain slots (drag by the grip to reorder)
@@ -1676,8 +1694,11 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
       airSel->setBounds (eqAir->getBounds().getCentreX() - 22, 18, 44, 12);   // style sits on the value row, over the AIR fader
       eqRead->setBounds (r.getX(), 18, r.getWidth(), 12);
       eqRead->colX.clear(); for (auto* b : { eqLo.get(), eqMid.get(), eqHi.get(), eqAir.get() }) eqRead->colX.push_back ((float) (b->getBounds().getCentreX() - r.getX())); eqSel->setBounds (sub (r, 90)); dbtn (smpl::kEq, r); };
-    auto& sT = *slots[smpl::kSat]; sT.addAndMakeVisible (*satF); sT.addAndMakeVisible (*satSel);
-    sT.layout = [this, ctrl, sub, dbtn] (Rectangle<int> r) { satF->setBounds (ctrl (r)); satSel->setBounds (sub (r, 90)); dbtn (smpl::kSat, r); };
+    auto& sT = *slots[smpl::kSat]; sT.addAndMakeVisible (*satF); sT.addAndMakeVisible (*satSel); sT.addAndMakeVisible (*satTrim); sT.addAndMakeVisible (*satMix);
+    sT.layout = [this, ctrl, sub, dbtn] (Rectangle<int> r)
+    { satF->setBounds (ctrl (r)); satSel->setBounds (sub (r, 90)); dbtn (smpl::kSat, r);
+      satTrim->setBounds (r.getCentreX() - 30 - 20, 62, 40, 44);   // either side of the fader's lower half
+      satMix->setBounds (r.getCentreX() + 30 - 20, 62, 40, 44); };
     order = proc.getOrder();
 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
