@@ -1619,7 +1619,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         return StringArray { f (ids::eqLow), f (ids::eqMid), f (ids::eqHigh) };   // AIR's amount reads from its fader
     };
     satF = std::make_unique<ui::GateFader> (*this, *s.getParameter (ids::sat), [] (float v) { return v < 0.05f ? String ("OFF") : String (roundToInt (v)); }, 0.0f);
-    satSel = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::satMode), StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A" }, StringArray { "soft tube-style (measured)", "2nd harmonic", "3rd harmonic", "hard, parallel", "clean tube, odd-only (measured)", "class-A vocal strip: level, 2nd harmonic, air (measured)" });
+    satSel = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::satMode), StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" }, StringArray { "soft tube-style (measured)", "2nd harmonic", "3rd harmonic", "hard, parallel", "clean tube, odd-only (measured)", "class-A vocal strip: level, 2nd harmonic, air (measured)", "class-A strip, Rec: faster level, brighter (measured)" });
 
     // ---- chain slots (drag by the grip to reorder)
     static const char* titles[smpl::kNumModules] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "COMP", "DE-ESS", "EQ", "SAT" };
