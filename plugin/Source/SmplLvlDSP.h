@@ -443,7 +443,10 @@ private:
         const double L = 10 * std::log10 (lvSt + 1e-12) + cal, Lg = 10 * std::log10 (lvGs + 1e-12) + cal;
         lastL = L;
         const double gt = std::min (kMaxBoost, kRatioSlope * (p.targetDb - L)) * p.amount;
-        g = gt < g ? std::max (gt, g - kLvDownDbS / sr) : std::min (gt, g + kLvUpDbS / sr);
+        // below the gate level (silence, DAW stopped, room tone) the gain may fall but never rises: otherwise it creeps to the
+        // +14 dB maximum during a pause and the first word after it comes in boosted
+        const bool quiet = Lg < kLvGateDb - kLvGateHystDb && 20 * std::log10 (lvPk + 1e-9) < kLvGateOpenPeakDb;
+        g = gt < g ? std::max (gt, g - kLvDownDbS / sr) : quiet ? g : std::min (gt, g + kLvUpDbS / sr);
         // the leveller's own gate: quiet passages (room, breaths) are pulled down instead of being lifted
         const bool on = p.amount > 0;
         if (! on) lvClosed = false;
