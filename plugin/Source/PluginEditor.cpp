@@ -1596,7 +1596,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     auto* dtp = s.getParameter (ids::deessThresh);
     deessThr = mkKnob (*dtp, [dtp] (float v) { return String (roundToInt (dtp->convertFrom0to1 (v))) + " dB"; });
     deessMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::reduction, 12.0f, std::array<int, 5> { 0, -3, -6, -9, -12 });
-    deessMode = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::deessMode), StringArray { "Smart", "Smart 2", "Manual" }, StringArray { "spectral, per band", "wideband (same as Smart for now)", "threshold" });
+    deessMode = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::deessMode), StringArray { "Smart", "Smart 2", "Manual" }, StringArray { "spectral, per band", "wideband (measured)", "threshold" });
     compF = std::make_unique<ui::GateFader> (*this, *s.getParameter (ids::comp), [] (float v) { return v < 0.05f ? String ("OFF") : String (roundToInt (v)); }, 0.0f);
     compMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::reduction, 20.0f, std::array<int, 5> { 0, -5, -10, -15, -20 });
     compSel = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::compChar), StringArray { "Classic", "76", "1B", "2B", "XV" }, StringArray { "original one-knob", "FET-style", "fast opto", "slower-attack opto", "fast, firm vocal comp" });

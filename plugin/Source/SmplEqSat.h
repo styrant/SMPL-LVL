@@ -199,6 +199,7 @@ public:
         }
         for (auto& v : h) v /= sum;
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
+        caMsA = 1 - std::exp (-1.0 / (0.02 * sr));
         moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
         fadeStep = 1.0 / (0.020 * sr);
@@ -212,7 +213,7 @@ public:
 
     void reset()
     {
-        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {}; for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1);
+        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {}; for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1); caGainO.fill (1); caMs.fill (0);
         for (auto& c : xh) c.fill (0);
         for (auto& c : zh) c.fill (0);
         pin = pout = 1e-9; comp = 1; pos = 0; zpos.fill (0); active = 0;
@@ -233,7 +234,7 @@ public:
         if (mode != curMode) { prevMode = curMode < 0 ? mode : curMode; curMode = mode; fade = prevMode == mode ? 1.0 : 0.0; }
         const bool fading = fade < 1.0;
         const double wNew = fading ? fade : 1.0;
-        auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : m == tube ? tubeShape (u) : (m == classA || m == modelB) ? classAShape (u, caGain[(size_t) c]) : shape (u, a, m); };
+        auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : m == tube ? tubeShape (u) : (m == classA || m == modelB) ? classAShape (u, c, trimG) : shape (u, a, m); };
         auto shT = [&] (int m, double u, int c) { return sh (m, u * trimG, c) / trimG; };
         auto isCa = [] (int m) { return m == classA || m == modelB; };
         const bool caOn = isCa (mode) || (fading && isCa (prevMode));
@@ -310,7 +311,7 @@ private:
     // so loud passages push the stage asymmetric for a few ms (2nd harmonic) and quiet ones run cleaner.
     struct CleanRow { double gDb, c, kc, tauMs, p, kDb, b; };
     static constexpr CleanRow kClean[5] {
-        { 6.0406, 0.0195, 0.00064, 0.4467, 2.9727, -2.1321, -0.1240 },
+        { 0.0000, 0.0195, 0.00064, 0.4467, 2.6680, 3.6140, -0.1350 },   // 20 %: refit for vocal levels (-24..-6 dB), was too odd-heavy at -18..-12
         { 14.7267, 2.4287, 0.04319, 1.5720, 2.9435, -6.8918, -0.0900 },
         { 23.3912, 3.0000, 0.03123, 3.0798, 2.9520, -11.6406, -0.0440 },
         { 31.2406, 1.9270, 0.01874, 3.2534, 5.7935, -16.0270, -0.1440 },
@@ -365,13 +366,13 @@ private:
         tWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%, so fade it in over the first 20% of the knob
     }
     inline double tubeShape (double x) const { const double u = tG * x; return x + tWet * (tK * u / std::pow (1 + std::pow (std::abs (u), tP), 1 / tP) - x); }
-    // CLASS A: fitted to Bogren A-Class Vocal (Mod) at six drive settings. A level stage (threshold -36.6 dB, ratio 2.1,
+    // CLASS A: fitted to a reference class-A vocal strip ("Mod" mode) at six drive settings (v2: pre/post level stage, see kCaT..kCaC2;
     // ~30 ms attack / 115-175 ms release as measured) feeds a biased soft clip y = K*(s(G*x + b) - s(b)), which gives the
     // steady 2nd harmonic, then the unit's fixed tone. Parameters interpolated between the measured drive steps.
     struct ClassARow { double gDb, b, kDb; };
     // [0] CLASS A = A-Class Vocal "Mod", [1] MODEL B = A-Class Vocal "Rec"; same structure, separately fitted
     static constexpr ClassARow kClassA[2][6] {
-      { { -2.4241, 0.01772, 14.8396 },         { -0.3877, 0.01472, 12.8888 },         { 3.5779, 0.01663, 8.2058 },         { 4.0261, 0.01352, 7.6013 },         { 7.4315, 0.01114, 4.6113 },         { 9.9369, 0.01369, 2.8318 } },
+      { { 11.2524, 0.10138, 3.0351 },         { 14.1608, 0.13923, -1.0774 },         { 17.8786, 0.14358, -6.4446 },         { 18.1582, 0.12318, -2.8596 },         { 19.8551, 0.10549, -5.4595 },         { 21.9364, 0.09071, -5.4879 } },
       {
         { 2.5716, 0.02068, 9.4040 },
         { 3.0063, 0.02450, 9.2822 },
@@ -380,7 +381,10 @@ private:
         { 9.5198, 0.01859, 5.1109 },
         { 13.8919, 0.02101, 1.8190 }
       } };
-    static constexpr double kCaT[2] = { -36.634359, -28.880454 }, kCaR[2] = { 2.0880, 5.7526 }, kCaP[2] = { 1.1605, 1.6171 };
+    // level stage: PRE part (how hard the curve is hit), POST part (output level only; CLASS A v2 fit), plus an envelope-normalised
+    // 2nd-harmonic term (CLASS A keeps its 2nd harmonic at quiet levels). MODEL B uses the single pre stage.
+    static constexpr double kCaT[2] = { -34.831790, -28.880454 }, kCaR[2] = { 2.7349, 5.7526 }, kCaP[2] = { 2.4169, 1.6171 };
+    static constexpr double kCaTo[2] = { -6.4936, 0.0 }, kCaRo[2] = { 4.2124, 1.0 }, kCaC2[2] = { 0.15609, 0.0 };
     void setClassA (double a, int set)
     {
         if (a == caA && set == caSet) return;
@@ -388,10 +392,12 @@ private:
         const double d = std::clamp (a, 0.0, 1.0) * 5; const int i = std::min (4, (int) d); const double t = d - i;
         const auto& L = kClassA[set][i]; const auto& R = kClassA[set][i + 1];
         caG = std::pow (10.0, (L.gDb + (R.gDb - L.gDb) * t) / 20); caB = L.b + (R.b - L.b) * t; caK = std::pow (10.0, (L.kDb + (R.kDb - L.kDb) * t) / 20);
+        const double kFit = caK;
         caS0 = sClip (caB);
         // unity small-signal gain at every drive: the fitted make-up (kDb) swings ~4-8 dB with drive, which the slow level match
         // only removes after ~1 s, so a fast drive move came out loud and crispy. Level match normalises anyway, so the settled sound is the same.
         caK = 2e-4 / (caG * (sClip (caB + 1e-4) - sClip (caB - 1e-4)));
+        caC2 = kCaC2[set] * caK / kFit;   // keep the 2nd-harmonic term's fitted ratio to the curve after the normalisation
         caWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%: fade in over the first 20%
         const double ac = std::clamp (a, 0.0, 1.0);   // measured timing: Mod ~30 ms attack, 115-175 ms release; Rec 26 -> 1 ms attack, 48 -> 147 ms release
         const double relS = set == 0 ? 0.115 + 0.06 * ac : 0.048 + 0.10 * ac, atkS = set == 0 ? 0.030 : std::max (0.001, 0.026 - 0.037 * ac);
@@ -404,9 +410,19 @@ private:
         e += (r > e ? caAtt : caRel) * (r - e);
         const double T = std::pow (10.0, kCaT[caSet] / 20), want = e > T ? std::pow (T / e, 1 - 1 / kCaR[caSet]) : 1.0;
         auto& g = caGain[(size_t) c]; g += (want < g ? caAtk : caRel) * (want - g);
+        const double To = std::pow (10.0, kCaTo[caSet] / 20), eo = e * want, wantO = eo > To ? std::pow (To / eo, 1 - 1 / kCaRo[caSet]) : 1.0;
+        auto& go = caGainO[(size_t) c]; go += (wantO < go ? caAtk : caRel) * (wantO - go);
+        caMs[(size_t) c] += (x * x - caMs[(size_t) c]) * caMsA;   // mean square: removes the 2nd-harmonic term's DC/envelope part
     }
-    inline double classAShape (double x, double g) const { return x + caWet * (caK * (sClip (caG * g * x + caB) - caS0) - x); }
-    std::array<double, kMaxCh> caEnv {}, caGain {};
+    // x arrives multiplied by the SAT trim (tr); the 2nd-harmonic term is scaled to match
+    inline double classAShape (double x, int c, double tr) const
+    {
+        const size_t k = (size_t) c;
+        const double h2 = caC2 > 0 ? caC2 * caGain[k] * (x * x - caMs[k] * tr * tr) / std::max (caEnv[k] * tr, 1e-6) : 0.0;
+        return x + caWet * (caGainO[k] * (caK * (sClip (caG * caGain[k] * x + caB) - caS0) + h2) - x);
+    }
+    std::array<double, kMaxCh> caEnv {}, caGain {}, caGainO {}, caMs {};
+    double caC2 = 0, caMsA = 0.001;
     double caA = -1, caG = 1, caB = 0, caK = 1, caS0 = 0, caWet = 0, caAtt = 0.04, caAtk = 0.002, caRel = 0.0002; int caSet = 0;
 
     struct Peak

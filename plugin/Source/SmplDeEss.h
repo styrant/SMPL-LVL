@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <vector>
@@ -57,6 +58,14 @@ public:
         hp[0].hp (sr, 5000); hp[1].hp (sr, 5000);
         envA = 1 - std::exp (-1.0 / (0.0005 * sr)); envR = std::exp (-1.0 / (0.04 * sr));
         look = std::max (1, N - (int) (0.002 * sr));
+        // SMART 2: wideband de-esser fitted to a reference capture (threshold stepped 0..-60 dB, steady and burst sibilance,
+        // tones, pink; 0.20 dB rms gain error). Side-chain 6th-order HP 4087 Hz + 2nd-order LP 11.6 kHz, 2.15 ms power
+        // detector, soft knee (R 3.86, knee 28.6 dB), 1.84 ms attack / 2.91 ms release, 1 ms look-ahead.
+        { const double q6[3] = { 0.51764, 0.70711, 1.93185 };
+          for (int k = 0; k < 3; ++k) s2f[k].set (sr, kS2Hp, q6[k], true);
+          s2f[3].set (sr, std::min (kS2Lp, 0.45 * sr), 0.70711, false); }
+        s2D = 1 - std::exp (-1.0 / (0.00215 * sr)); s2A = 1 - std::exp (-1.0 / (0.001844 * sr)); s2R = 1 - std::exp (-1.0 / (0.002912 * sr));
+        look2 = std::clamp (N - (int) std::lround (0.001 * sr), 1, N);
         reset();
     }
 
@@ -70,15 +79,17 @@ public:
         std::fill (red.begin(), red.end(), 0.0);
         count = 0; dpos = 0; baseline = 0; haveBase = false; active = false; bandRed = 0;
         env = 0; mGain = 0; mix = 1; hp[0].reset(); hp[1].reset();
+        for (auto& f : s2f) f.reset();
+        s2E = 0; s2G = 0; w2 = 0;
     }
 
     int latency() const { return N; }
-    double reductionDb() const { return smartNow ? bandRed : mGain; }
+    double reductionDb() const { return smartNow ? bandRed : (w2 > 0.5 ? s2G : mGain); }
 
-    // amount 0..1 (smart); thresholdDb (manual); mode 0 Smart, 1 Smart 2 (falls back to Smart until its fitted path is added), 2 Manual.
+    // amount 0..1 (smart, smart 2); thresholdDb (manual); mode 0 Smart, 1 Smart 2 (fitted wideband), 2 Manual.
     inline void process (double* x, int numCh, double amount, double thresholdDb, int mode)
     {
-        const bool smart = mode != 2;
+        const bool smart = mode == 0;
         smartNow = smart;
         // delay line (manual path, and keeps both modes time-aligned)
         for (int c = 0; c < numCh; ++c) dly[c][(size_t) dpos] = x[c];
@@ -107,7 +118,22 @@ public:
         const double L = 20 * std::log10 (env + 1e-9);
         const double gr = std::min (20.0, std::max (0.0, (L - thresholdDb) * 0.75));
         mGain = gr > mGain ? mGain + (gr - mGain) * 0.3 : mGain + (gr - mGain) * (1 - envR);
-        const double mg = std::pow (10.0, -mGain / 20);
+        // ---- smart 2: fitted wideband path (amount 0..1 -> the reference's threshold 0..-60 dB)
+        {
+            const int r2 = (dpos + 1 + (N - look2)) % (N + 1);
+            double m2 = 0;
+            for (int c = 0; c < numCh; ++c) m2 += dly[c][(size_t) r2];
+            m2 /= numCh;
+            for (auto& f : s2f) m2 = f.run (m2);
+            s2E += (m2 * m2 - s2E) * s2D;
+            const double o = 10 * std::log10 (s2E + 1e-20) - (kS2Kthr * (-60.0 * std::clamp (amount, 0.0, 1.0)) + kS2Off);
+            const double sl = 1 - 1 / kS2R;
+            const double t = 2 * o < -kS2W ? 0.0 : (2 * o > kS2W ? o * sl : sl * (o + kS2W / 2) * (o + kS2W / 2) / (2 * kS2W));
+            s2G += (t - s2G) * (t > s2G ? s2A : s2R);
+            if (amount <= 0) s2G = 0;
+        }
+        w2 = mode == 1 ? std::min (1.0, w2 + 1.0 / (0.01 * sr)) : std::max (0.0, w2 - 1.0 / (0.01 * sr));
+        const double mg = std::pow (10.0, -(mGain * (1 - w2) + s2G * w2) / 20);
 
         // ---- 10 ms crossfade between modes
         mix = smart ? std::min (1.0, mix + 1.0 / (0.01 * sr)) : std::max (0.0, mix - 1.0 / (0.01 * sr));
@@ -120,6 +146,22 @@ public:
     }
 
 private:
+    struct Bq   // RBJ high/low-pass section
+    {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+        void set (double s, double f, double q, bool high)
+        {
+            const double w = 2 * kPiD * f / s, c = std::cos (w), al = std::sin (w) / (2 * q), a0 = 1 + al;
+            b0 = (high ? (1 + c) : (1 - c)) / 2 / a0; b1 = (high ? -(1 + c) : (1 - c)) / a0; b2 = b0; a1 = -2 * c / a0; a2 = (1 - al) / a0;
+        }
+        void reset() { z1 = z2 = 0; }
+        inline double run (double x) { const double y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
+    };
+    static constexpr double kS2Hp = 4086.76, kS2Lp = 11629.85, kS2R = 3.8567, kS2W = 28.594, kS2Kthr = 1.02145, kS2Off = 1.9538;
+    std::array<Bq, 4> s2f {};
+    double s2D = 0.01, s2A = 0.01, s2R = 0.01, s2E = 0, s2G = 0, w2 = 0;
+    int look2 = 1;
+
     struct HP   // 2nd-order high-pass (RBJ, Q 0.707)
     {
         double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
