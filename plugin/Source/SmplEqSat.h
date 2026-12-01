@@ -200,6 +200,7 @@ public:
         for (auto& v : h) v /= sum;
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
+        fadeStep = 1.0 / (0.020 * sr);
         dcR = std::exp (-2 * 3.14159265358979323846 * 5.0 / sr); cleanA = tubeA = -1;
         tubeEq[0] = peak (60, 1.0, 1.1); tubeEq[1] = peak (500, 1.0, -0.6); tubeEq[2] = peak (3000, 1.0, -0.6);
         reset();
@@ -219,6 +220,11 @@ public:
     {
         const double a = std::clamp ((double) amount, 0.0, 1.0);
         double eIn = 0, eOut = 0;
+        // mode change: 10 ms crossfade from the old curve to the new one (an instant swap clicks)
+        if (mode != curMode) { prevMode = curMode < 0 ? mode : curMode; curMode = mode; fade = prevMode == mode ? 1.0 : 0.0; }
+        const bool fading = fade < 1.0;
+        const double wNew = fading ? fade : 1.0;
+        auto sh = [&] (int m, double u, int c) { return m == clean ? cleanShape (u, cv[(size_t) c]) : m == tube ? tubeShape (u) : shape (u, a, m); };
         for (int c = 0; c < numCh; ++c)
         {
             auto& X = xh[(size_t) c];
@@ -233,18 +239,20 @@ public:
             }
             // nonlinearity at 2x, then decimate
             auto& Z = zh[(size_t) c];
-            if (mode == clean) setClean (a);
-            if (mode == tube) setTube (a);
+            if (mode == clean || (fading && prevMode == clean)) setClean (a);
+            if (mode == tube || (fading && prevMode == tube)) setTube (a);
             for (int ph = 0; ph < 2; ++ph)
             {
-                Z[(size_t) zpos[(size_t) c]] = mode == clean ? cleanShape (up[ph], cv[(size_t) c]) : mode == tube ? tubeShape (up[ph]) : shape (up[ph], a, mode);
+                Z[(size_t) zpos[(size_t) c]] = fading ? sh (prevMode, up[ph], c) * (1 - wNew) + sh (mode, up[ph], c) * wNew : sh (mode, up[ph], c);
                 zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kTaps;
             }
             double y = 0;
             for (int k = 0; k < kTaps; ++k) y += h[(size_t) k] * Z[(size_t) ((zpos[(size_t) c] - 2 - k + 2 * kTaps) % kTaps)];   // decimate on the phase-0 sample: whole-sample latency
-            if (mode == clean) { const double d = y - dcX[(size_t) c] + dcR * dcY[(size_t) c]; dcX[(size_t) c] = y; dcY[(size_t) c] = d; y = d; }   // DC block (the bias shifts the wave's centre)
-            if (mode == tube)   // the reference's small fixed tone: +1 dB around 60 Hz, -0.6 dB around 500 Hz and 3 kHz
-                { double e = y; for (int b = 0; b < 3; ++b) e = tubeEq[b].run (e, teq[(size_t) c][(size_t) b]); y += tWet * (e - y); }
+            { const double d = y - dcX[(size_t) c] + dcR * dcY[(size_t) c]; dcX[(size_t) c] = y; dcY[(size_t) c] = d; y = d; }   // 5 Hz DC block in every mode (asymmetric curves shift the wave's centre); always running so a mode change never starts from stale state
+            {   // the Tube reference's small fixed tone: +1 dB around 60 Hz, -0.6 dB around 500 Hz and 3 kHz (always runs, weighted in/out)
+                const double wt = (mode == tube ? wNew : 0.0) + (fading && prevMode == tube ? 1 - wNew : 0.0);
+                double e = y; for (int b = 0; b < 3; ++b) e = tubeEq[b].run (e, teq[(size_t) c][(size_t) b]); y += wt * tWet * (e - y);
+            }
             const double dry = X[(size_t) ((pos - kLatency + kHist) % kHist)];   // same latency, no filtering
             eIn += dry * dry;
             eOut += y * y;
@@ -252,12 +260,15 @@ public:
             dryOut[(size_t) c] = dry;
         }
         pos = (pos + 1) % kHist;
+        if (fading) fade = std::min (1.0, fade + fadeStep);
 
         // automatic level compensation (slow, only while there is signal)
         pin += (eIn - pin) * aLev; pout += (eOut - pout) * aLev;
-        if (pin > 1e-7 && a > 0.001) comp += (std::sqrt (pin / (pout + 1e-12)) - comp) * aLev * 4;
+        const bool wide = mode == clean || mode == tube;   // CLEAN/TUBE swing more: +18 dB quiet to -18 dB loud at full drive
+        const double lo = wide ? 1.0 / 16 : 0.25, hi = wide ? 16.0 : 4.0;
+        if (pin > 1e-7 && a > 0.001) comp += (std::clamp (std::sqrt (pin / (pout + 1e-12)), lo, hi) - comp) * aLev * 4;
         else comp += (1 - comp) * aLev;
-        comp = std::clamp (comp, mode == clean || mode == tube ? 1.0 / 16 : 0.25, mode == clean || mode == tube ? 16.0 : 4.0);   // CLEAN swings more: +18 dB quiet to -18 dB loud at full drive
+        if (comp < lo || comp > hi) comp += (std::clamp (comp, lo, hi) - comp) * fadeStep * 2;   // a mode change glides into the new range (an instant clamp clicks)
         // at 0 the module is bit-transparent (plain delay); 10 ms crossfade when the knob leaves/returns to 0
         active += ((a > 0 ? 1.0 : 0.0) - active) * aMix;
         if (active < 1e-4 && a <= 0) active = 0;
@@ -365,6 +376,7 @@ private:
     std::array<std::array<double, kTaps>, kMaxCh> zh {};
     std::array<int, kMaxCh> zpos {};
     int pos = 0;
+    int curMode = -1, prevMode = 0; double fade = 1.0, fadeStep = 1.0 / 480;
 };
 
 } // namespace smpl

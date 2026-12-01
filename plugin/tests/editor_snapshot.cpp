@@ -15,7 +15,7 @@ int main (int argc, char** argv)
     proc.setPlayConfigDetails (2, 2, 48000, 512);
     proc.prepareToPlay (48000, 512);
     auto setP = [&] (const char* id, float v) { if (auto* p = proc.apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (v)); };
-    setP (ids::level, 60); setP (ids::lowCut, SmplLvlProcessor::lowCutNormFromHz (80)); setP (ids::shape, 70); setP (ids::tone, 3);
+    setP (ids::level, 60); setP (ids::lowCut, SmplLvlProcessor::lowCutNormFromHz (80)); setP (ids::shape, 70); if (const char* am = std::getenv ("AIRMODE")) setP (ids::airMode, (float) std::atoi (am)); setP (ids::tone, std::getenv ("TONE") ? (float) std::atoi (std::getenv ("TONE")) : 3.0f);
     setP (ids::deess, 40); setP (ids::comp, 10); setP (ids::eqMid, 3); setP (ids::sat, 25); setP (ids::gate, -50);
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi;
