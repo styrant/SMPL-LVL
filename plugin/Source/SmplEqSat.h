@@ -15,26 +15,38 @@ class Eq3
 public:
     static constexpr int kMaxCh = 2;
 
-    void prepare (double sampleRate) { sr = sampleRate; set = { 99, 99, 99, 0, 0, 0 }; reset(); }
-    void reset() { for (auto& c : st) for (auto& b : c) b = {}; }
+    // Smooth: a HIGH boost rises only half as much in the sibilance region (a broad dip at kSibHz takes back half the shelf there).
+    // Vintage: Smooth plus a gentle 6 dB/oct low-pass at kVintageHz.
+    static constexpr double kSibHz = 6750, kSibQ = 1.2, kVintageHz = 18000;
 
-    inline void process (double* x, int numCh, float lowDb, float midDb, float highDb, float loHz, float midHz, float hiHz)
+    void prepare (double sampleRate)
     {
-        const std::array<float, 6> want { lowDb, midDb, highDb, loHz, midHz, hiHz };
+        sr = sampleRate; set = { 99, 99, 99, 0, 0, 0, 0 };
+        aDetA = 1 - std::exp (-1.0 / (0.03 * sr)); aDetR = 1 - std::exp (-1.0 / (0.15 * sr)); airSet = -1; reset();
+    }
+    void reset() { for (auto& c : st) for (auto& b : c) b = {}; for (auto& c : ast) for (auto& b : c) b = {}; airMs = 0; airK = 0; airCount = 0; }
+
+    inline void process (double* x, int numCh, float lowDb, float midDb, float highDb, float loHz, float midHz, float hiHz, int mode = 0,
+                         float air = 0, int airMode = 0)
+    {
+        processAir (x, numCh, air, airMode);
+        const std::array<float, 7> want { lowDb, midDb, highDb, loHz, midHz, hiHz, (float) mode };
         if (want != set) design (want);
-        for (int b = 0; b < 3; ++b)
+        for (int b = 0; b < 5; ++b)
         {
-            if (std::abs (set[(size_t) b]) < 0.01f) continue;
+            if (std::abs (gainDb[b]) < 0.01) continue;
             for (int c = 0; c < numCh; ++c) x[c] = run (co[b], st[c][b], x[c]);
         }
     }
 
     // magnitude response in dB at frequency f (for the UI)
-    static double responseDb (double f, double sr, float lowDb, float midDb, float highDb, float loHz, float midHz, float hiHz)
+    static double responseDb (double f, double sr, float lowDb, float midDb, float highDb, float loHz, float midHz, float hiHz, int mode = 0,
+                              float air = 0, int airMode = 0)
     {
-        Eq3 e; e.sr = sr; e.design ({ lowDb, midDb, highDb, loHz, midHz, hiHz });
+        Eq3 e; e.sr = sr; e.design ({ lowDb, midDb, highDb, loHz, midHz, hiHz, (float) mode });
         double db = 0;
-        for (int b = 0; b < 3; ++b) if (std::abs (e.set[(size_t) b]) >= 0.01f) db += magDb (e.co[b], f, sr);
+        if (air > 0) { e.designAir (airMode, airAmount (airMode, air)); for (int b = 0; b < 4; ++b) db += magDb (e.aco[b], f, sr); }   // shown at quiet-input lift
+        for (int b = 0; b < 5; ++b) if (std::abs (e.gainDb[b]) >= 0.01) db += magDb (e.co[b], f, sr);
         return db;
     }
 
@@ -57,10 +69,15 @@ private:
     }
     static Co norm (double b0, double b1, double b2, double a0, double a1, double a2) { return { b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0 }; }
 
-    void design (const std::array<float, 6>& p)
+    void design (const std::array<float, 7>& p)
     {
         set = p;
         const double pi = 3.14159265358979323846;
+        auto peak = [&] (double f, double db, double q)
+        {
+            const double A = std::pow (10.0, db / 40), w = 2 * pi * std::min (f, sr * 0.45) / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+            return norm (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+        };
         auto shelf = [&] (double f, double db, bool high)
         {
             const double A = std::pow (10.0, db / 40), w = 2 * pi * std::min (f, sr * 0.45) / sr, c = std::cos (w), al = std::sin (w) / 2 * std::sqrt (2.0), s = 2 * std::sqrt (A) * al;
@@ -70,17 +87,92 @@ private:
                          (A + 1) + (A - 1) * c + s, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - s);
         };
         co[0] = shelf (p[3], p[0], false);
-        {
-            const double A = std::pow (10.0, p[1] / 40), w = 2 * pi * std::min ((double) p[4], sr * 0.45) / sr, c = std::cos (w), al = std::sin (w) / (2 * 0.9);
-            co[1] = norm (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
-        }
+        co[1] = peak (p[4], p[1], 0.9);
         co[2] = shelf (p[5], p[2], true);
+        for (int b = 0; b < 3; ++b) gainDb[b] = p[(size_t) b];
+        gainDb[3] = gainDb[4] = 0;
+        if (p[6] > 0.5f && p[2] > 0 && kSibHz < sr * 0.45)
+        {
+            gainDb[3] = -0.5 * magDb (co[2], kSibHz, sr);   // half of what the shelf adds at the sibilance centre
+            co[3] = peak (kSibHz, gainDb[3], kSibQ);
+        }
+        if (p[6] > 1.5f && kVintageHz < sr * 0.49)
+        {
+            const double K = std::tan (pi * kVintageHz / sr);
+            co[4] = norm (K, K, 0, K + 1, K - 1, 0);   // one-pole low-pass (bilinear)
+            gainDb[4] = -3;                          // marks the band active
+        }
     }
 
+    // ---- AIR: a dynamic top-end lift fitted to three reference "air" processors (four styles).
+    // Each style = low shelf + two bells + high shelf, fitted to the measured response at 100% on quiet input (-24 dBFS).
+    // The knob scales every gain (dB) by its measured amount curve; louder input gets less lift (measured at -6 dBFS),
+    // interpolated in dB of input level between -24 and -6 dBFS peak. Modern is scaled to about the same lift as the others.
+    struct AirStyle { double p[10]; double amt[5]; double dyn[4]; };   // p: LS f,g  P1 f,g,q  P2 f,g,q  HS f,g;  amt at 0/25/50/75/100%;  loud/quiet at 25..100%
+    static constexpr AirStyle kAir[4] {
+        { { 500, 1.911, 1801, -3.037, 1.922, 4506, 3.887, 0.995, 6864, 11.49 }, { 0.000, 0.291, 0.593, 0.814, 1.000 }, { 0.279, 0.260, 0.279, 0.308 } },   // Air 1
+        { { 500, 2.705, 1441, -5.972, 1.212, 5067, 10.29, 0.3, 1.034e+04, 10.62 }, { 0.000, 0.319, 0.539, 0.769, 1.000 }, { 0.305, 0.328, 0.349, 0.375 } },   // Air 2
+        { { 350.6, 1.471, 1460, -10.38, 0.645, 2356, 11.07, 0.3, 7858, 12.73 }, { 0.000, 0.280, 0.585, 0.816, 1.000 }, { 0.951, 0.823, 0.709, 0.638 } },   // Modern
+        { { 235.8, -2.277, 1830, 9.255, 0.519, 2171, -8.525, 0.3, 3209, 14.19 }, { 0.000, 0.581, 0.859, 0.959, 1.000 }, { 0.522, 0.556, 0.565, 0.545 } }   // Vintage
+    };
+    static double interp5 (const double* v, double a) { const double d = std::clamp (a, 0.0, 1.0) * 4; const int i = std::min (3, (int) d); return v[i] + (v[i + 1] - v[i]) * (d - i); }
+    static double airAmount (int m, double a) { return interp5 (kAir[std::clamp (m, 0, 3)].amt, a); }
+    static double airDyn (int m, double a)
+    {
+        const auto& s = kAir[std::clamp (m, 0, 3)];
+        const double d = std::clamp (a, 0.25, 1.0) * 4 - 1; const int i = std::min (2, (int) d);
+        return s.dyn[i] + (s.dyn[i + 1] - s.dyn[i]) * (d - i);
+    }
+    void designAir (int m, double k)   // k scales all gains
+    {
+        const auto& s = kAir[std::clamp (m, 0, 3)].p;
+        const double pi = 3.14159265358979323846;
+        auto peak = [&] (double f, double db, double q)
+        {
+            const double A = std::pow (10.0, db / 40), w = 2 * pi * std::min (f, sr * 0.45) / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+            return norm (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+        };
+        auto shelf = [&] (double f, double db, bool high)
+        {
+            const double A = std::pow (10.0, db / 40), w = 2 * pi * std::min (f, sr * 0.45) / sr, c = std::cos (w), al = std::sin (w) / 2 * std::sqrt (2.0), sq = 2 * std::sqrt (A) * al;
+            if (high) return norm (A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sq),
+                                   (A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq);
+            return norm (A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sq),
+                         (A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq);
+        };
+        aco[0] = shelf (s[0], s[1] * k, false);
+        aco[1] = peak (s[2], s[3] * k, s[4]);
+        aco[2] = peak (s[5], s[6] * k, s[7]);
+        aco[3] = shelf (s[8], s[9] * k, true);
+    }
+    inline void processAir (double* x, int numCh, float air, int m)
+    {
+        double e = 0; for (int c = 0; c < numCh; ++c) e += x[c] * x[c];
+        e /= std::max (1, numCh);
+        airMs += (e - airMs) * (e > airMs ? aDetA : aDetR);
+        if (air <= 0 && airK == 0) return;
+        if (--airCount <= 0 || m != airMode || air != airSet)   // update the filters every 32 samples (gains glide)
+        {
+            airCount = 32; airMode = m; airSet = air;
+            const double lvl = 10 * std::log10 (airMs + 1e-12) + 3;   // sine-peak equivalent, as the references were measured
+            const double t = std::clamp ((lvl + 24) / 18, 0.0, 1.3);   // 0 at -24 dBFS, 1 at -6 dBFS
+            const double dyn = 1 + (airDyn (m, air) - 1) * t;
+            const double target = air > 0 ? airAmount (m, air) * std::max (0.1, dyn) : 0.0;
+            airK += (target - airK) * 0.25;
+            if (air <= 0 && airK < 1e-3) { airK = 0; for (auto& c : ast) for (auto& b : c) b = {}; return; }
+            designAir (m, airK);
+        }
+        for (int b = 0; b < 4; ++b) for (int c = 0; c < numCh; ++c) x[c] = run (aco[b], ast[c][b], x[c]);
+    }
+    Co aco[4];
+    St ast[kMaxCh][4];
+    double airMs = 0, airK = 0, aDetA = 0.001, aDetR = 0.001; float airSet = -1; int airMode = 0, airCount = 0;
+
     double sr = 48000;
-    std::array<float, 6> set { 99, 99, 99, 0, 0, 0 };
-    Co co[3];
-    St st[kMaxCh][3];
+    std::array<float, 7> set { 99, 99, 99, 0, 0, 0, 0 };
+    double gainDb[5] {};
+    Co co[5];
+    St st[kMaxCh][5];
 };
 
 // ---------------------------------------------------------------- saturator
@@ -91,7 +183,7 @@ class Saturator
 {
 public:
     static constexpr int kMaxCh = 2, kTaps = 47, kLatency = (kTaps - 1) / 2;
-    enum Mode { even = 0, odd = 1, crush = 2 };
+    enum Mode { clean = 0, even = 1, odd = 2, crush = 3, tube = 4 };
 
     void prepare (double sampleRate)
     {
@@ -108,11 +200,14 @@ public:
         for (auto& v : h) v /= sum;
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
+        dcR = std::exp (-2 * 3.14159265358979323846 * 5.0 / sr); cleanA = tubeA = -1;
+        tubeEq[0] = peak (60, 1.0, 1.1); tubeEq[1] = peak (500, 1.0, -0.6); tubeEq[2] = peak (3000, 1.0, -0.6);
         reset();
     }
 
     void reset()
     {
+        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {};
         for (auto& c : xh) c.fill (0);
         for (auto& c : zh) c.fill (0);
         pin = pout = 1e-9; comp = 1; pos = 0; zpos.fill (0); active = 0;
@@ -138,13 +233,18 @@ public:
             }
             // nonlinearity at 2x, then decimate
             auto& Z = zh[(size_t) c];
+            if (mode == clean) setClean (a);
+            if (mode == tube) setTube (a);
             for (int ph = 0; ph < 2; ++ph)
             {
-                Z[(size_t) zpos[(size_t) c]] = shape (up[ph], a, mode);
+                Z[(size_t) zpos[(size_t) c]] = mode == clean ? cleanShape (up[ph], cv[(size_t) c]) : mode == tube ? tubeShape (up[ph]) : shape (up[ph], a, mode);
                 zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kTaps;
             }
             double y = 0;
             for (int k = 0; k < kTaps; ++k) y += h[(size_t) k] * Z[(size_t) ((zpos[(size_t) c] - 2 - k + 2 * kTaps) % kTaps)];   // decimate on the phase-0 sample: whole-sample latency
+            if (mode == clean) { const double d = y - dcX[(size_t) c] + dcR * dcY[(size_t) c]; dcX[(size_t) c] = y; dcY[(size_t) c] = d; y = d; }   // DC block (the bias shifts the wave's centre)
+            if (mode == tube)   // the reference's small fixed tone: +1 dB around 60 Hz, -0.6 dB around 500 Hz and 3 kHz
+                { double e = y; for (int b = 0; b < 3; ++b) e = tubeEq[b].run (e, teq[(size_t) c][(size_t) b]); y += tWet * (e - y); }
             const double dry = X[(size_t) ((pos - kLatency + kHist) % kHist)];   // same latency, no filtering
             eIn += dry * dry;
             eOut += y * y;
@@ -157,7 +257,7 @@ public:
         pin += (eIn - pin) * aLev; pout += (eOut - pout) * aLev;
         if (pin > 1e-7 && a > 0.001) comp += (std::sqrt (pin / (pout + 1e-12)) - comp) * aLev * 4;
         else comp += (1 - comp) * aLev;
-        comp = std::clamp (comp, 0.25, 4.0);
+        comp = std::clamp (comp, mode == clean || mode == tube ? 1.0 / 16 : 0.25, mode == clean || mode == tube ? 16.0 : 4.0);   // CLEAN swings more: +18 dB quiet to -18 dB loud at full drive
         // at 0 the module is bit-transparent (plain delay); 10 ms crossfade when the knob leaves/returns to 0
         active += ((a > 0 ? 1.0 : 0.0) - active) * aMix;
         if (active < 1e-4 && a <= 0) active = 0;
@@ -168,6 +268,80 @@ public:
     static double curve (double u, double a, int mode) { return shape (u, a, mode); }
 
 private:
+    // CLEAN: fitted to a soft-knee tube-style saturator measured at five drive settings (SMPL Capture, Saturation type).
+    // u = G*x + B + v; s(u) = u / (1 + |u|^p)^(1/p). v is grid-blocking bias: it charges when u passes c and leaks back with tau,
+    // so loud passages push the stage asymmetric for a few ms (2nd harmonic) and quiet ones run cleaner.
+    struct CleanRow { double gDb, c, kc, tauMs, p, kDb, b; };
+    static constexpr CleanRow kClean[5] {
+        { 6.0406, 0.0195, 0.00064, 0.4467, 2.9727, -2.1321, -0.1240 },
+        { 14.7267, 2.4287, 0.04319, 1.5720, 2.9435, -6.8918, -0.0900 },
+        { 23.3912, 3.0000, 0.03123, 3.0798, 2.9520, -11.6406, -0.0440 },
+        { 31.2406, 1.9270, 0.01874, 3.2534, 5.7935, -16.0270, -0.1440 },
+        { 38.3393, 2.2792, 0.00645, 8.7471, 5.0806, -20.0284, -0.0580 }
+    };
+    void setClean (double a)
+    {
+        if (a == cleanA) return;
+        cleanA = a;
+        const double d = std::clamp (a, 0.2, 1.0) * 5 - 1, f = d - std::floor (d);   // 0..4 between the measured steps
+        const int i = std::min (3, (int) std::floor (d));
+        const auto& L = kClean[i]; const auto& R = kClean[i + 1];
+        const double t = i == 3 && d >= 4 ? 1.0 : f;
+        auto lin = [t] (double l, double r) { return l + (r - l) * t; };
+        auto lg = [t] (double l, double r) { return std::exp (std::log (l) + (std::log (r) - std::log (l)) * t); };
+        const double osr = 2 * sr;
+        cG = std::pow (10.0, lin (L.gDb, R.gDb) / 20); cC = lin (L.c, R.c); cP = lin (L.p, R.p); cB = lin (L.b, R.b);
+        cK = std::pow (10.0, lin (L.kDb, R.kDb) / 20);
+        cKc = 1 - std::sqrt (1 - lg (L.kc, R.kc));                 // fitted per 48 kHz sample; the shaper runs at 2x
+        cKr = 1 - std::exp (-1 / (lg (L.tauMs, R.tauMs) * 1e-3 * osr));
+        cWet = std::min (1.0, a / 0.2);                              // below the first measured step, blend in from dry
+    }
+    inline double cleanShape (double x, double& v) const
+    {
+        const double u = cG * x + cB + v;
+        const double s = u / std::pow (1 + std::pow (std::abs (u), cP), 1 / cP);
+        if (u > cC) v -= (u - cC) * cKc;
+        v -= v * cKr;
+        return x + cWet * (cK * s - x);
+    }
+    double cleanA = -1, cG = 1, cC = 1, cP = 3, cB = 0, cK = 1, cKc = 0, cKr = 0, cWet = 0, dcR = 0.9993;
+    std::array<double, kMaxCh> cv {}, dcX {}, dcY {};
+
+    // TUBE: fitted to a clean tube saturator measured at six drive settings (0..100%). Symmetric (odd harmonics only),
+    // memoryless: y = K * s(G*x), s(u) = u / (1 + |u|^p)^(1/p); parameters interpolated between the measured steps.
+    struct TubeRow { double gDb, kDb, p; };
+    static constexpr TubeRow kTube[6] {
+        { -1.6950, 2.6762, 2.1079 },
+        { 1.9854, -1.0433, 2.2009 },
+        { 8.6124, -7.6257, 2.4237 },
+        { 14.8163, -13.3024, 2.4045 },
+        { 21.0447, -16.7992, 2.5675 },
+        { 27.2488, -17.0314, 2.8808 }
+    };
+    void setTube (double a)
+    {
+        if (a == tubeA) return;
+        tubeA = a;
+        const double d = std::clamp (a, 0.0, 1.0) * 5; const int i = std::min (4, (int) d); const double t = d - i;
+        const auto& L = kTube[i]; const auto& R = kTube[i + 1];
+        tG = std::pow (10.0, (L.gDb + (R.gDb - L.gDb) * t) / 20); tK = std::pow (10.0, (L.kDb + (R.kDb - L.kDb) * t) / 20); tP = L.p + (R.p - L.p) * t;
+        tWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%, so fade it in over the first 20% of the knob
+    }
+    inline double tubeShape (double x) const { const double u = tG * x; return x + tWet * (tK * u / std::pow (1 + std::pow (std::abs (u), tP), 1 / tP) - x); }
+    struct Peak
+    {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        inline double run (double x, std::array<double, 2>& z) const { const double y = b0 * x + z[0]; z[0] = b1 * x - a1 * y + z[1]; z[1] = b2 * x - a2 * y; return y; }
+    };
+    Peak peak (double f, double q, double db) const
+    {
+        const double A = std::pow (10.0, db / 40), w = 2 * 3.14159265358979323846 * f / sr, al = std::sin (w) / (2 * q), a0 = 1 + al / A;
+        Peak p; p.b0 = (1 + al * A) / a0; p.b1 = -2 * std::cos (w) / a0; p.b2 = (1 - al * A) / a0; p.a1 = p.b1; p.a2 = (1 - al / A) / a0; return p;
+    }
+    double tubeA = -1, tG = 1, tK = 1, tP = 2, tWet = 0;
+    std::array<Peak, 3> tubeEq {};
+    std::array<std::array<std::array<double, 2>, 3>, kMaxCh> teq {};
+
     static inline double shape (double u, double a, int mode)
     {
         if (a <= 0) return u;

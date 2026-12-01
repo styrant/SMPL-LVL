@@ -28,6 +28,10 @@
 #include <map>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <mutex>
+#include <optional>
+#include <atomic>
 
 using namespace juce;
 
@@ -142,6 +146,7 @@ struct Job
     std::vector<double> rates { 48000.0 };
     String stems, out;
     bool sweeps = true, realtime = false, npy = false;
+    int threads = 0;   // copies of the plug-in rendering at once (0 = half the cores)
     bool adaptive = false, longTails = false, withSat = true;
     int audioMode = 0;   // 0 compact (residual audio around changes + all vocals), 1 full lossless, 2 none   // withSat: compression captures also measure distortion / tone   // probe thresholds first / 12 s release tails (opto, slow levellers)
     String context;   // free text from the user: what the plug-in is, how it's set, what to look for
@@ -172,7 +177,7 @@ struct Job
         Array<var> sr; for (auto r : rates) sr.add (r);
         o->setProperty ("sampleRates", sr); o->setProperty ("blockSize", block);
         o->setProperty ("stems", stems); o->setProperty ("out", out);
-        o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy);
+        o->setProperty ("sweeps", sweeps); o->setProperty ("realtime", realtime); o->setProperty ("npy", npy); o->setProperty ("threads", threads);
         o->setProperty ("settleSec", settleSec);
         if (context.isNotEmpty()) o->setProperty ("context", context);
         o->setProperty ("adaptive", adaptive); o->setProperty ("longTails", longTails); o->setProperty ("withSat", withSat); o->setProperty ("audio", audioMode == 1 ? "full" : audioMode == 2 ? "none" : "compact");
@@ -203,7 +208,7 @@ struct Job
         if (auto* sr = v["sampleRates"].getArray()) { j.rates.clear(); for (auto& x : *sr) j.rates.push_back ((double) x); }
         j.stems = v["stems"].toString(); j.out = v["out"].toString();
         if (v.hasProperty ("sweeps")) j.sweeps = (bool) v["sweeps"];
-        j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"];
+        j.realtime = (bool) v["realtime"]; j.npy = (bool) v["npy"]; if (v.hasProperty ("threads")) j.threads = (int) v["threads"];
         if (v.hasProperty ("settleSec")) j.settleSec = (double) v["settleSec"];
         j.context = v["context"].toString();
         j.adaptive = (bool) v["adaptive"]; j.longTails = (bool) v["longTails"]; if (v.hasProperty ("withSat")) j.withSat = (bool) v["withSat"];
@@ -558,6 +563,26 @@ static std::vector<float> defaultValues (const RoleDef& d, AudioProcessorParamet
 }
 
 // parse the answer to "which values?" (empty = default)
+// Text -> normalised value. Some plug-ins answer getValueForText with the raw number (e.g. "3.0" -> 3.0, which
+// clamps to the top of the range), so check the answer by turning it back into text, and if the number doesn't
+// match, search the range for the position whose display text is closest to what was typed.
+static float valueForText (AudioProcessorParameter* p, const String& t)
+{
+    const float v = jlimit (0.0f, 1.0f, p->getValueForText (t));
+    const auto num = [] (const String& s) { return s.retainCharacters ("0123456789.-+").getDoubleValue(); };
+    const bool numeric = t.containsAnyOf ("0123456789");
+    if (! numeric) return v;
+    const double want = num (t);
+    auto err = [&] (float x) { return std::abs (num (p->getText (x, 64)) - want); };
+    const double tol = std::max (1e-3, std::abs (want) * 0.005);
+    if (err (v) <= tol) return v;
+    float best = v; double be = err (v);
+    for (int i = 0; i <= 2000; ++i) { const float x = (float) i / 2000.0f; const double e = err (x); if (e < be) { be = e; best = x; } }
+    for (float step = 1.0f / 4000.0f; step > 1e-6f; step *= 0.5f)   // refine around the best grid point
+        for (float x : { best - step, best + step }) if (x >= 0 && x <= 1) { const double e = err (x); if (e < be) { be = e; best = x; } }
+    return best;
+}
+
 static bool parseValues (const String& ans, AudioProcessorParameter* p, std::vector<float>& out)
 {
     auto a = ans.trim();
@@ -574,7 +599,7 @@ static bool parseValues (const String& ans, AudioProcessorParameter* p, std::vec
         const auto rest = a.substring (5).trim();
         const auto ch = choiceNames (p);
         const int ci = ch.indexOf (rest, true);
-        out = { rest.isEmpty() ? p->getValue() : ci >= 0 ? (float) ci / (float) std::max (1, ch.size() - 1) : jlimit (0.0f, 1.0f, p->getValueForText (rest)) };
+        out = { rest.isEmpty() ? p->getValue() : ci >= 0 ? (float) ci / (float) std::max (1, ch.size() - 1) : valueForText (p, rest) };
         return true;
     }
     if (lower.startsWith ("all") && choiceCount (p) > 0) { out = evenSteps (choiceCount (p)); return true; }
@@ -589,7 +614,7 @@ static bool parseValues (const String& ans, AudioProcessorParameter* p, std::vec
         float v;
         if (norm) v = (float) t.getDoubleValue();
         else if (const int ci = choices.indexOf (t, true); ci >= 0) v = choices.size() > 1 ? (float) ci / (float) (choices.size() - 1) : 0.0f;
-        else v = p->getValueForText (t);
+        else v = valueForText (p, t);
         out.push_back (jlimit (0.0f, 1.0f, v));
     }
     return ! out.empty();
@@ -1650,26 +1675,31 @@ static int runJob (Job job)
 
         Host h;
         String err;
-        bool ok = false;
-        if (job.pluginId.isNotEmpty())   // found by the scan
+        auto loadInto = [&] (Host& hh, String& e) -> bool
         {
-            PluginCache pc; pc.load();
-            auto d = pc.list.getTypeForIdentifierString (job.pluginId);
-            if (d == nullptr && job.pluginName.isNotEmpty())   // the file moved (e.g. a Waves update renames its shell): match by name
-                for (auto& t : pc.list.getTypes()) if (t.name == job.pluginName) { d = std::make_unique<PluginDescription> (t); break; }
-            if (d != nullptr) ok = h.loadDesc (*d, sr, job.block, job.realtime, err);
-        }
-        if (! ok && ! h.load (job.plugin, sr, job.block, job.realtime, err, job.pluginName)) { say ("Could not load the plug-in: " + err); return 1; }
-        if (job.pluginState.isNotEmpty())   // the starting point the user set up in the plug-in's own window
-        {
-            MemoryBlock mb;
-            if (mb.fromBase64Encoding (job.pluginState))
+            bool ok = false;
+            if (job.pluginId.isNotEmpty())   // found by the scan
             {
-                auto apply = [&] { h.inst->setStateInformation (mb.getData(), (int) mb.getSize()); };
-                if (MessageManager::getInstance()->isThisTheMessageThread()) apply(); else MessageManager::callSync (apply);
+                PluginCache pc; pc.load();
+                auto d = pc.list.getTypeForIdentifierString (job.pluginId);
+                if (d == nullptr && job.pluginName.isNotEmpty())   // the file moved (e.g. a Waves update renames its shell): match by name
+                    for (auto& t : pc.list.getTypes()) if (t.name == job.pluginName) { d = std::make_unique<PluginDescription> (t); break; }
+                if (d != nullptr) ok = hh.loadDesc (*d, sr, job.block, job.realtime, e);
             }
-            say ("Restored the plug-in's saved starting state.");
-        }
+            if (! ok && ! hh.load (job.plugin, sr, job.block, job.realtime, e, job.pluginName)) return false;
+            if (job.pluginState.isNotEmpty())   // the starting point the user set up in the plug-in's own window
+            {
+                MemoryBlock mb;
+                if (mb.fromBase64Encoding (job.pluginState))
+                {
+                    auto apply = [&] { hh.inst->setStateInformation (mb.getData(), (int) mb.getSize()); };
+                    if (MessageManager::getInstance()->isThisTheMessageThread()) apply(); else MessageManager::callSync (apply);
+                }
+            }
+            return true;
+        };
+        if (! loadInto (h, err)) { say ("Could not load the plug-in: " + err); return 1; }
+        if (job.pluginState.isNotEmpty()) say ("Restored the plug-in's saved starting state.");
         const auto& ps = h.params();
         for (auto& r : job.roles)
         {
@@ -1799,10 +1829,11 @@ static int runJob (Job job)
         curInGain = inGain;
         if (job.npy) writeNpy (outDir.getChildFile ("input.npy"), stim.x.data(), N);
 
-        auto setFor = [&] (const std::vector<float>& c)
+        auto setFor = [&] (const std::vector<float>& c, const Array<AudioProcessorParameter*>* on = nullptr)
         {
+            const auto& pp = on != nullptr ? *on : ps;
             std::vector<std::pair<AudioProcessorParameter*, float>> s;
-            for (size_t i = 0; i < job.roles.size(); ++i) s.push_back ({ ps[job.roles[i].param], c[i] });
+            for (size_t i = 0; i < job.roles.size(); ++i) s.push_back ({ pp[job.roles[i].param], c[i] });
             return s;
         };
         auto paramsVar = [&] (const std::vector<float>& c)
@@ -1838,14 +1869,21 @@ static int runJob (Job job)
         int latency0 = -1;
         const uint32 t0 = Time::getMillisecondCounter();
 
-        auto doTake = [&] (const String& name, const std::vector<float>& c, const String& kind, const String& sp,
-                           const Stim& st, AudioProcessorParameter* mov, const std::vector<float>* curve, const String& movRole)
+        // One take: render on the given plug-in copy, analyse, write its files. Safe to run on several threads at once
+        // (each with its own Host); the jsonl lines come back in TakeOut and are written in take order by commit().
+        std::mutex mtx;
+        struct TakeOut { String takeLine, segLines; Summary s; };
+        auto doTake = [&] (Host& hh, const String& name, const std::vector<float>& c, const String& kind, const String& sp,
+                           const Stim& st, AudioProcessorParameter* mov, const std::vector<float>* curve, const String& movRole) -> TakeOut
         {
-            const auto r = renderTake (h, st.x, setFor (c), mov, curve, job.block, sr, job.settleSec);
+            const auto r = renderTake (hh, st.x, setFor (c, &hh.params()), mov, curve, job.block, sr, job.settleSec);
             const int64 n = (int64) st.x.size();
-            if (latency0 < 0) latency0 = r.latency;
-            if (r.latency != latency0) warnings.addIfNotAlreadyThere ("Latency changes with the settings (" + String (latency0) + " vs " + String (r.latency) + " samples). Each take is aligned with its own latency.");
-            if (! r.finite) warnings.add (name + ": the output contains NaN or infinite values.");
+            {
+                const std::lock_guard<std::mutex> lk (mtx);
+                if (latency0 < 0) latency0 = r.latency;
+                if (r.latency != latency0) warnings.addIfNotAlreadyThere ("Latency changes with the settings (" + String (latency0) + " vs " + String (r.latency) + " samples). Each take is aligned with its own latency.");
+                if (! r.finite) warnings.add (name + ": the output contains NaN or infinite values.");
+            }
 
             std::vector<const float*> ch; for (auto& v : r.out) ch.push_back (v.data());
             const auto& y = r.out[0];
@@ -1875,7 +1913,8 @@ static int runJob (Job job)
             t->setProperty ("input", kind == "sweep" ? "takes/" + name + "_input.flac" : String ("input.flac"));
             t->setProperty ("input_gain_db", num (curInGain, 4));   // the input file was scaled by this to stay clip-safe
             t->setProperty ("split", sp);
-            t->setProperty ("params", paramsVar (c));
+            var pv; { const std::lock_guard<std::mutex> lk (mtx); pv = paramsVar (c); }
+            t->setProperty ("params", pv);
             if (mov != nullptr) { t->setProperty ("moving", movRole); t->setProperty ("moving_curve", "takes/" + name + "_param.npy"); }
             t->setProperty ("flac_gain_db", num (flacGain, 3));
             t->setProperty ("latency", r.latency);
@@ -1887,7 +1926,8 @@ static int runJob (Job job)
             if (r.out.size() > 1) t->setProperty ("stereo_diff_db", num (pdb (stereo / std::max (yy, 1e-30)), 1));
             t->setProperty ("gain_env", "env/" + name + "_gain.npy");
 
-            Summary s { name, paramsVar (c), {}, sp };
+            TakeOut out;
+            Summary s { name, pv, {}, sp };
             for (auto& sg : st.segs)
             {
                 auto* row = new DynamicObject();
@@ -1904,7 +1944,7 @@ static int runJob (Job job)
                 const auto m = measureSeg (sg, st.x, y, genv, sr);
                 row->setProperty ("m", m);
                 const var rowVar (row);   // owns the row from here on
-                segOut << json1 (rowVar) << "\n";
+                out.segLines << json1 (rowVar) << "\n";
                 s.segs.push_back (rowVar);
             }
             // a common axis for lining up different plug-ins: average gain on real material (stems), else on pink noise
@@ -1914,18 +1954,56 @@ static int runJob (Job job)
                 if (cnt == 0) { basis = "pink"; for (auto& rv : s.segs) if ((rv["kind"].toString() == "pink" || rv["kind"].toString() == "target_noise") && ! rv["m"]["gain_db"].isVoid()) { sum += (double) rv["m"]["gain_db"]; ++cnt; } }
                 if (cnt > 0) { t->setProperty ("program_gain_db", num (sum / cnt, 2)); t->setProperty ("program_gain_basis", basis); }
             }
-            takesOut << json1 (var (t)) << "\n";
-            summ.push_back (s);
+            out.takeLine = json1 (var (t)) + "\n";
+            out.s = std::move (s);
+            return out;
         };
+        auto commit = [&] (TakeOut&& o) { takesOut << o.takeLine; segOut << o.segLines; summ.push_back (std::move (o.s)); };
 
-        for (size_t i = 0; i < combos.size(); ++i)
+        // ---- fixed takes, spread over several copies of the plug-in (each copy renders on its own core).
+        // Only for deterministic offline renders: a plug-in with randomness or real-time behaviour keeps one copy.
+        int workers = 1;
+        if (deterministic && ! job.realtime && combos.size() > 1)
         {
-            doTake ("take_" + String ((int) i + 1).paddedLeft ('0', 4), combos[i], "fixed", split[i], stim, nullptr, nullptr, {});
-            if (gProgress) gProgress ((double) (i + 1) / (double) (combos.size() + 1));
-            else std::cout << "\r  take " << (i + 1) << " / " << combos.size() << "   " << std::flush;
-            if (gCancel.load()) { say ("Cancelled after " + String ((int) i + 1) + " takes."); return 2; }
+            const int cores = (int) std::thread::hardware_concurrency();
+            const double gbPerTake = (double) N * (double) std::max (h.numIn, h.numOut) * 4.0 * 3.0 / 1e9;   // output + analysis buffers
+            const int byMem = std::max (1, (int) (12.0 / std::max (gbPerTake, 0.05)));                    // stay under ~12 GB
+            workers = std::min ({ job.threads > 0 ? job.threads : std::max (1, cores / 2), (int) combos.size(), byMem, 16 });
         }
-        if (! gProgress) std::cout << std::endl;
+        std::vector<std::unique_ptr<Host>> extra;
+        for (int w = 1; w < workers; ++w)
+        {
+            auto hh = std::make_unique<Host>(); String e;
+            if (! loadInto (*hh, e)) { say ("Could only open " + String (w) + " copies of the plug-in (" + e + ")."); break; }
+            extra.push_back (std::move (hh));
+        }
+        workers = 1 + (int) extra.size();
+        if (workers > 1) say ("Rendering on " + String (workers) + " cores (one copy of the plug-in each).");
+        {
+            std::vector<std::optional<TakeOut>> done (combos.size());
+            std::atomic<size_t> next { 0 }; std::atomic<int> finished { 0 };
+            size_t committed = 0;
+            auto work = [&] (Host& hh)
+            {
+                for (size_t i; ! gCancel.load() && (i = next++) < combos.size();)
+                {
+                    auto o = doTake (hh, "take_" + String ((int) i + 1).paddedLeft ('0', 4), combos[i], "fixed", split[i], stim, nullptr, nullptr, {});
+                    const std::lock_guard<std::mutex> lk (mtx);
+                    done[i] = std::move (o);
+                    while (committed < done.size() && done[committed].has_value()) { commit (std::move (*done[committed])); done[committed].reset(); ++committed; }
+                    const int f = ++finished;
+                    if (gProgress) gProgress ((double) f / (double) (combos.size() + 1));
+                    else std::cout << "\r  take " << f << " / " << combos.size() << "   " << std::flush;
+                }
+            };
+            std::vector<std::thread> th;
+            for (auto& hp : extra) th.emplace_back ([&work, p = hp.get()] { work (*p); });
+            work (h);   // runJob is never on the message thread (the CLI runs it on a worker too), so plug-ins can still post to it
+            for (auto& t : th) t.join();
+            if (! gProgress) std::cout << std::endl;
+            if (gCancel.load()) { say ("Cancelled after " + String ((int) committed) + " takes."); return 2; }
+        }
+        for (auto& hp : extra) hp.reset();
 
         // ---- parameter sweeps over programme material
         int sweepsDone = 0;
@@ -1952,7 +2030,7 @@ static int runJob (Job job)
                 writeFlac (outDir.getChildFile ("takes/" + name + "_input.flac"), ch, n, sr, g);
                 writeNpy (outDir.getChildFile ("takes/" + name + "_param.npy"), curve.data(), n);
                 curInGain = g;
-                doTake (name, base, "sweep", "train", ps2, ps[r.param], &curve, r.key);
+                commit (doTake (h, name, base, "sweep", "train", ps2, ps[r.param], &curve, r.key));
                 curInGain = inGain;
                 ++sweepsDone;
                 if (gCancel.load()) { say ("Cancelled during the sweeps."); return 2; }

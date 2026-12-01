@@ -7,10 +7,10 @@ namespace ids
 {
     inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
                           lowCut = "lowCut", shape = "shape", tone = "tone",
-                          target = "target", shapeSpeed = "shapeSpeed", shapeRange = "shapeRange", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
-                          comp = "comp", compAuto = "compAuto", deess = "deess", deessThresh = "deessThresh", deessSmart = "deessSmart", bypass = "bypass", matchBypass = "matchBypass",
-                          eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz",
-                          sat = "sat", satMode = "satMode", delta = "delta";
+                          target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
+                          comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
+                          eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
+                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", delta = "delta";
     // per-module power (indexed by smpl::Module id)
     inline const char* moduleOn (int id)
     {
@@ -79,11 +79,11 @@ private:
     {
         std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
         std::atomic<float>* lowCut; std::atomic<float>* shape; std::atomic<float>* tone;
-        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeRange; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
-        std::atomic<float>* comp; std::atomic<float>* compAuto;
-        std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessSmart; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
-        std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
-        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta;
+        std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeBoost; std::atomic<float>* shapeCut; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
+        std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar;
+        std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessMode; std::atomic<float>* bypass; std::atomic<float>* matchBypass;
+        std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz; std::atomic<float>* eqChar;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* delta; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* eqAir; std::atomic<float>* airMode;
     } raw {};
     std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
     std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };

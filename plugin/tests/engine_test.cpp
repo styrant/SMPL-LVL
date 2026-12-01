@@ -28,15 +28,22 @@ int main (int argc, char** argv)
     if (argc > 8) p.shapeDynamic = std::atoi (argv[8]) != 0;
     if (const char* c = std::getenv ("COMP")) p.compDb = (float) std::atof (c);
     if (const char* c = std::getenv ("AUTOGAIN")) p.compAutoGain = std::atoi (c) != 0;
+    if (const char* c = std::getenv ("COMPCHAR")) p.compChar = std::atoi (c);
+    if (const char* c = std::getenv ("EQMODE")) p.eqMode = std::atoi (c);
+    if (const char* c = std::getenv ("AIR")) p.eqAir = (float) std::atof (c);
+    if (const char* c = std::getenv ("AIRMODE")) p.airMode = std::atoi (c);
     if (const char* o = std::getenv ("ORDER"))   // e.g. ORDER=0,1,2,3,4 (lowcut,gate,level,shape,comp)
         for (int k = 0; k < smpl::kNumModules && o[0]; ++k) { p.order[(size_t) k] = std::atoi (o); while (*o && *o != ',') ++o; if (*o) ++o; }
     if (const char* mb = std::getenv ("MATCH_AT")) (void) mb;
     if (const char* v = std::getenv ("SHAPE_LO")) p.shapeLoHz = (float) std::atof (v);
     if (const char* v = std::getenv ("SHAPE_HI")) p.shapeHiHz = (float) std::atof (v);
     if (const char* v = std::getenv ("DEESS")) p.deessAmount = (float) std::atof (v);
-    if (const char* v = std::getenv ("DEESS_THR")) { p.deessThreshDb = (float) std::atof (v); p.deessSmart = false; }
+    if (const char* v = std::getenv ("DEESS_THR")) { p.deessThreshDb = (float) std::atof (v); p.deessMode = 2; }
+    if (const char* v = std::getenv ("DEESSMODE")) p.deessMode = std::atoi (v);
     if (const char* v = std::getenv ("EQ")) { std::sscanf (v, "%f,%f,%f", &p.eqLowDb, &p.eqMidDb, &p.eqHighDb); }
     if (const char* v = std::getenv ("SAT")) p.satAmount = (float) std::atof (v);
+    if (const char* v = std::getenv ("SATLO")) p.satLoHz = (float) std::atof (v);
+    if (const char* v = std::getenv ("SATHI")) p.satHiHz = (float) std::atof (v);
     if (const char* v = std::getenv ("SATMODE")) p.satMode = std::atoi (v);
     if (const char* v = std::getenv ("DELTA")) p.delta = std::atoi (v);
     const bool sweep = argc > 9 && std::atoi (argv[9]) != 0;   // sweep low cut 20->300->20 Hz

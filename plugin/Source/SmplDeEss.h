@@ -75,9 +75,10 @@ public:
     int latency() const { return N; }
     double reductionDb() const { return smartNow ? bandRed : mGain; }
 
-    // amount 0..1 (smart); thresholdDb (manual); smart = mode. x is processed in place (numCh channels).
-    inline void process (double* x, int numCh, double amount, double thresholdDb, bool smart)
+    // amount 0..1 (smart); thresholdDb (manual); mode 0 Smart, 1 Smart 2 (falls back to Smart until its fitted path is added), 2 Manual.
+    inline void process (double* x, int numCh, double amount, double thresholdDb, int mode)
     {
+        const bool smart = mode != 2;
         smartNow = smart;
         // delay line (manual path, and keeps both modes time-aligned)
         for (int c = 0; c < numCh; ++c) dly[c][(size_t) dpos] = x[c];

@@ -1383,7 +1383,11 @@ private:
         StringArray problems;
         const int keep = st.current;
         const bool many = st.chosen.size() > 1;
-        const File base = File (render.out.getText().trim()).getParentDirectory();
+        // The field holds either the auto-generated per-capture path (captures go next to it) or a folder the user picked
+        // (captures go inside it). A picked folder that is itself a capture (has a manifest) is treated like the generated path.
+        const File field (render.out.getText().trim());
+        const bool pickedFolder = render.outEdited && field.isDirectory() && ! field.getChildFile ("manifest.json").existsAsFile();
+        const File base = pickedFolder ? field : field.getParentDirectory();
         for (int i = 0; i < (many ? (int) st.chosen.size() : 1); ++i)
         {
             if (many) switchEntry (i);
@@ -1667,9 +1671,10 @@ public:
                 if (auto* a = v.getArray()) for (auto& x : *a) jobs.push_back (cap::Job::fromVar (x));
                 else if (v.isObject()) jobs.push_back (cap::Job::fromVar (v));
             }
-            int failed = 0;
-            for (size_t k = 0; k < jobs.size(); ++k) { cap::say ("=== Capture " + String ((int) k + 1) + " of " + String ((int) jobs.size()) + " ==="); if (cap::runJob (jobs[k]) != 0) ++failed; }
-            setApplicationReturnValue (failed ? 1 : 0); quit(); return;
+            runOffThread ([jobs] { int failed = 0;
+                for (size_t k = 0; k < jobs.size(); ++k) { cap::say ("=== Capture " + String ((int) k + 1) + " of " + String ((int) jobs.size()) + " ==="); if (cap::runJob (jobs[k]) != 0) ++failed; }
+                return failed ? 1 : 0; });
+            return;
         }
         if (args.contains ("--job") || args.contains ("--list"))
         {
@@ -1691,7 +1696,8 @@ public:
                     if (args.contains ("--npy")) job.npy = true;
                     if (args.contains ("--realtime")) job.realtime = true;
                     if (i + 2 < args.size() && ! args[i + 2].startsWith ("--")) job.out = cap::unquote (args[i + 2]);
-                    rc = cap::runJob (job);
+                    runOffThread ([job] { return cap::runJob (job); });
+                    return;
                 }
             }
             setApplicationReturnValue (rc);
@@ -1706,6 +1712,12 @@ public:
     void systemRequestedQuit() override { quit(); }
 
 private:
+    // Command-line captures run on a worker thread so the message thread stays free: plug-ins are created on it
+    // (callSync) and some post to it while rendering, which would deadlock if the render ran on it.
+    void runOffThread (std::function<int()> fn)
+    {
+        std::thread ([this, fn] { const int rc = fn(); MessageManager::callAsync ([this, rc] { setApplicationReturnValue (rc); quit(); }); }).detach();
+    }
     capui::Look look;
     std::unique_ptr<capui::Window> window;
 };

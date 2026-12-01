@@ -62,6 +62,23 @@ int main (int argc, char** argv)
     openPopup (*ed);
     feed (200);
     snap (juce::String (argv[2]) + "_popup.png");
+    // the advanced (cog) panel: a hidden child almost as wide as the window; show it and grow the window like the cog does
+    std::function<bool (juce::Component&)> openAdv = [&] (juce::Component& c)
+    {
+        for (auto* k : c.getChildren())
+        {
+            if (! k->isVisible() && k->getWidth() > 800) { k->setVisible (true); return true; }
+            if (openAdv (*k)) return true;
+        }
+        return false;
+    };
+    if (openAdv (*ed))
+    {
+        ed->setSize (ed->getWidth(), ed->getHeight() * (484 + 184) / 484);   // kH + kAdvH
+        ed->resized();
+        feed (100);
+        snap (juce::String (argv[2]) + "_cog.png");
+    }
     std::printf ("latency %d samples\n", proc.getLatencySamples());
     return 0;
 }

@@ -52,6 +52,12 @@ struct Biquad
         set ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
     }
 
+    void lowPass (double sr, double f, double q)
+    {
+        const double w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+        set ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
+    }
+
     void bandPass (double sr, double f, double q)
     {
         const double w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
@@ -105,19 +111,24 @@ struct Params
     Order order = kDefaultOrder;   // module ids in signal order (see Module)
     float deessAmount = 0;        // smart mode, 0..1
     float deessThreshDb = -35;    // manual mode
-    bool  deessSmart = true;
-    float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 10000;
+    int   deessMode = 0;          // 0 Smart (spectral), 1 Smart 2 (fitted wideband), 2 Manual (threshold)
+    float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 5500;
+    int   eqMode = 0;
+    float eqAir = 0;              // 0..1 dynamic top-end lift (EQ module)
+    int   airMode = 0;            // 0 Air 1 (top full, presence half), 1 Air 2 (presence full, top half), 2 Modern, 3 Vintage           // 0 Clean (plain shelf), 1 Smooth (HIGH boost rises half as much around 6.75 kHz), 2 Vintage (Smooth + 6 dB/oct low-pass at 18 kHz)
     float satAmount = 0;          // 0..1
-    int   satMode = 0;            // 0 even, 1 odd, 2 crush
+    float satLoHz = 60, satHiHz = 20000;   // SAT only drives this band; below/above pass through clean
+    int   satMode = 0;            // 0 clean (fitted), 1 even, 2 odd, 3 crush, 4 tube (fitted, odd-only)
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
     float targetDb = -18;
     float shapeSpeedS = 0.4f;
-    float shapeRangeDb = 6;
+    float shapeBoostDb = 6, shapeCutDb = 6;   // most the shaper may boost / cut a band
     float shapeLoHz = 20, shapeHiHz = 20000;   // bands outside this range are left untouched
     bool  shapeDynamic = false; // false = learn the average and apply a slow, near-static EQ
     float compDb = 0;           // one-knob compressor amount (dB of drive into the curve); 0 = off
     bool  compAutoGain = true;  // remove the compressor's built-in makeup and hold the loudness steady
+    int   compChar = 0;         // 0 = Classic (original one-knob curve), 1 = 76 (FET-style median), 2 = 1B (fast tube opto-style), 3 = 2B (slower attack), 4 = XV (fast one-knob vocal comp)
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
@@ -176,7 +187,7 @@ public:
         for (auto& b : gdet) b.reset();
         deess.reset();
         eq3.reset();
-        sat.reset();
+        sat.reset(); for (auto& b : satLp) b.reset(); for (auto& b : satHp) b.reset(); for (auto& d : satSide) d.fill (0); satPos = 0;
         for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
         dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
@@ -220,7 +231,8 @@ public:
 
         const bool shOn = p.shape > 0;
         const bool compOn = p.compDb > 0.05f;
-        if (! compOn) { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
+        if (! compOn || p.compChar != lastCompChar) { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
+        lastCompChar = p.compChar;
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
         const double mbStep = 1.0 / (0.02 * sr), matchA = 1 - std::exp (-1.0 / (0.3 * sr));   // 20 ms A/B crossfade
@@ -255,9 +267,9 @@ public:
                         case kGate:   gateModule (x, numCh, p); break;
                         case kLevel:  levelModule (x, numCh, p); break;
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
-                        case kEq:     eq3.process (x, numCh, p.eqLowDb, p.eqMidDb, p.eqHighDb, p.eqLoHz, p.eqMidHz, p.eqHiHz); break;
-                        case kSat:    sat.process (x, numCh, p.satAmount, p.satMode); break;
-                        case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessSmart); break;
+                        case kEq:     eq3.process (x, numCh, p.eqLowDb, p.eqMidDb, p.eqHighDb, p.eqLoHz, p.eqMidHz, p.eqHiHz, p.eqMode, p.eqAir, p.airMode); break;
+                        case kSat:    satModule (x, numCh, p); break;
+                        case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessMode); break;
                         case kComp:   compModule (x, numCh, p, compOn); break;
                         default: break;
                     }
@@ -494,7 +506,7 @@ private:
     static double vocalTargetDb (double hz)
     {
         static constexpr double f[] = { 125, 250, 500, 1000, 2000, 4000, 8000, 12000 };
-        static constexpr double d[] = { -4.8, -0.9, 3.1, 2.7, 1.5, -0.4, -2.9, -4.8 };
+        static constexpr double d[] = { -2.0, -1.0, 0.4, 1.0, 1.1, 0.2, 0.1, -1.3 };   // v2 (30 Nov 2026): Neutron dropped, magic.CURVE vocal-stem capture added; was -4.8 -0.9 3.1 2.7 1.5 -0.4 -2.9 -4.8
         for (int i = 0; i < 8; ++i) if (std::abs (hz - f[i]) < 1) return d[i];
         return 0;
     }
@@ -555,17 +567,65 @@ private:
         cTpPos = (cTpPos + 1) % (2 * kTpHalf);
         return tp;
     }
+    // SAT range: split into low / band / high by subtraction (low = LP(x), high = HP(x - low), band = the rest), so the three
+    // always sum back to x exactly. Only the band is saturated; low and high are delayed by the saturator's latency and added back.
+    inline void satModule (double* x, int numCh, const Params& p)
+    {
+        const double lo = std::clamp ((double) p.satLoHz, 20.0, 0.45 * sr), hi = std::clamp ((double) p.satHiHz, lo * 1.5, 0.45 * sr);
+        const bool split = p.satAmount > 0 && (lo > 21 || hi < 0.45 * sr - 1);
+        if (lo != satLoSet || hi != satHiSet)
+        {
+            satLoSet = lo; satHiSet = hi;
+            for (int c = 0; c < kMaxCh; ++c) { satLp[c].lowPass (sr, lo, 0.7071); satHp[c].highPass (sr, hi, 0.7071); }
+        }
+        const int L = (int) satSide[0].size();
+        double side[kMaxCh] {};
+        for (int c = 0; c < numCh; ++c)
+        {
+            const double low = satLp[c].run (x[c]), rest = x[c] - low, high = satHp[c].run (rest);
+            side[c] = split ? low + high : 0.0;
+            if (split) x[c] = rest - high;
+        }
+        sat.process (x, numCh, p.satAmount, p.satMode);
+        for (int c = 0; c < numCh; ++c)
+        {
+            auto& d = satSide[(size_t) c];
+            const double late = d[(size_t) ((satPos + 1) % L)];
+            d[(size_t) satPos] = side[c];
+            x[c] += late;
+        }
+        satPos = (satPos + 1) % L;
+    }
+    Biquad satLp[kMaxCh], satHp[kMaxCh];
+    std::array<std::array<double, Saturator::kLatency + 1>, kMaxCh> satSide {};
+    int satPos = 0; double satLoSet = -1, satHiSet = -1;
+
     // the audio is delayed by the lookahead (always, so latency never changes); the gain comes from the early signal
     inline void compModule (double* x, int numCh, const Params& p, bool on)
     {
         const double tp = truePeak (x, numCh);
-        const double g = on ? compressor (tp, p) : 1.0;
         const int L = compLA + 1;
+        if (p.compChar >= 1 && p.compChar <= 4)
+        {   // fitted characters (76, 1B): no lookahead; linked sample-peak detector on the delayed (output-aligned) audio
+            double pk = 0;
+            for (int c = 0; c < numCh; ++c)
+            {
+                auto& d = cDly[(size_t) c];
+                d[(size_t) cDPos] = x[c];
+                x[c] = d[(size_t) ((cDPos + 1) % L)];
+                pk = std::max (pk, std::abs (x[c]));
+            }
+            cDPos = (cDPos + 1) % L;
+            const double cg = on ? compFitted (pk, p, p.compChar == 4 ? kXV : p.compChar == 3 ? k2B : p.compChar == 2 ? k1B : k76) : 1.0;
+            for (int c = 0; c < numCh; ++c) x[c] *= cg;
+            return;
+        }
+        const double cg = on ? compressor (tp, p) : 1.0;
         for (int c = 0; c < numCh; ++c)
         {
             auto& d = cDly[(size_t) c];
             d[(size_t) cDPos] = x[c];
-            x[c] = d[(size_t) ((cDPos + 1) % L)] * g;
+            x[c] = d[(size_t) ((cDPos + 1) % L)] * cg;
         }
         cDPos = (cDPos + 1) % L;
     }
@@ -578,7 +638,48 @@ private:
     }
     static double autoMakeup (double D) { return compGainDb (kAutoRefPeakDb, D); }
     double cEf = 0, cEs = -120, cEs2 = -120, cE2 = -120, cGr = 0, cNet = 0;
-    int cHold = 0;
+    int cHold = 0, lastCompChar = 0;
+
+    // Fitted characters. Both use the same detector and gain curve; only the settings differ.
+    // Drive = knob dB into a 0 dBFS threshold; soft knee; no built-in makeup.
+    struct FitChar { double attackS, fastRelS, chargeS, slowRelS, slowRelExp, gapK, gapExp, slow2S, smoothS, ratio, kneeDb;
+                     double driveLo = 1, driveHi = 1e9; };   // drive range the release scaling was fitted over (clamped outside it)
+    // 76: fitted to 7 reference captures of FET-style units (ratio 4, attack 4, release 7, Input stepped), median of each setting (outliers dropped).
+    static constexpr FitChar k76 { 0.0005561, 0.0001, 0.2355, 0.9063, -0.4517, 0.05052, 0.2115, 0.05550, 0.06090, 5.613, 22.21 };
+    // 1B / 2B: one model fitted to the average of two tube opto-style references (RF-1B, Tube KC-1; CM-1B left out as the outlier),
+    // ratio 3, threshold stepped, gain envelopes averaged at matched programme gain.
+    // 1B = fast attack, mid release (about 1 ms / 130 ms); 2B = mid attack, mid release (about 12 ms / 185 ms).
+    static constexpr FitChar k1B { 0.000112492, 0.0001, 0.000940557, 0.0385577, 2.86091, 0.727298, 0.00453784, 0.00478105, 0.0658136, 3.36148, 26.4347, 21.0, 36.2 };
+    // XV: fitted to a one-knob vocal compressor (XVOX), Amount stepped 0..100% (input drive, 0.36 dB per %); 1.4 dB RMS fit.
+    static constexpr FitChar kXV { 2.63637e-05, 0.0001, 2.83983e-05, 1.19081, -2.49515, 0.111375, 0.150292, 8.48608e-05, 0.000169889, 4.38337, 9.40514, 14.8, 47.1 };
+    static constexpr FitChar k2B { 0.0037897, 0.0001, 0.00209925, 0.181908, 0.658202, 0.381875, 0.224847, 0.0044459, 0.02189, 3.67901, 32.6373, 13.2, 33.5 };
+    static double grFitted (double overDb, const FitChar& k)   // soft-knee gain reduction (dB, >= 0) for the detector level above threshold
+    {
+        const double s = 1 - 1 / k.ratio, w = k.kneeDb;
+        if (2 * overDb < -w) return 0;
+        if (2 * overDb > w) return overDb * s;
+        return s * (overDb + w / 2) * (overDb + w / 2) / (2 * w);
+    }
+    inline double compFitted (double pk, const Params& p, const FitChar& k)
+    {
+        const double D = p.compDb;
+        if (pk >= cEf) cEf = pk; else cEf *= std::exp (-1.0 / (k.fastRelS * sr));
+        const double fd = 20 * std::log10 (cEf + 1e-9);
+        if (fd > cEs) cEs += (fd - cEs) / (k.chargeS * sr);
+        else
+        {
+            const double gap = (cEs - fd) / 20;
+            cEs += (fd - cEs) / (k.slowRelS * std::pow (std::clamp (D, std::max (1.0, k.driveLo), k.driveHi) / 18.0, k.slowRelExp) * sr) * (1 + k.gapK * std::pow (gap, k.gapExp));
+        }
+        cEs2 = cEs > cEs2 ? cEs : cEs2 + (cEs - cEs2) * std::min (1.0, 1.0 / (k.slow2S * sr));
+        const double m = std::max (fd, cEs2);
+        cE2 = m > cE2 ? cE2 + (m - cE2) * (1 - std::exp (-1.0 / (k.attackS * sr))) : cE2 + (m - cE2) / (k.smoothS * sr);
+        cGr = grFitted (cE2 + D, k);
+        double net = -cGr;
+        if (p.compAutoGain) net += grFitted (kAutoRefPeakDb + D, k);   // same fixed loudness compensation as the Classic curve
+        cNet = net;
+        return std::pow (10.0, net / 20);
+    }
 
     inline double compressor (double pk, const Params& p)
     {
@@ -710,7 +811,7 @@ private:
 
     void updateShaper (const Params& p, int n)
     {
-        const double sh = p.shape, R = p.shapeRangeDb;
+        const double sh = p.shape, Rb = p.shapeBoostDb, Rc = p.shapeCutDb, R = std::max (Rb, Rc);
         if (! shapeListening())
             return;   // hold the current EQ while there's nothing to measure (silence, noise floor, gate closed)
 
@@ -733,8 +834,8 @@ private:
         for (int b = 0; b < nb; ++b)
         {
             active[b] = fb[b] >= p.shapeLoHz && fb[b] <= p.shapeHiHz;
-            const double lim = (b == 0 || fb[b] >= 6000) ? R / 2 : R;   // gentler on lowest band and sibilance range
-            tg[b] = active[b] ? std::clamp ((rf[b] - cur[b]) * sh, -R, lim) : 0.0;
+            const double lim = (b == 0 || fb[b] >= 6000) ? Rb / 2 : Rb;   // gentler boost on lowest band and sibilance range
+            tg[b] = active[b] ? std::clamp ((rf[b] - cur[b]) * sh, -Rc, lim) : 0.0;
         }
         // keep loudness of the corrected range unchanged (leveller handles level); excluded bands stay at 0 dB
         double t = 0, t0 = 0;
