@@ -57,7 +57,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
                                       A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + "%"; })));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::airMode, 1 }, "Air Style", StringArray { "Air 1", "Air 2", "Modern", "Vintage" }, 0));
     p.push_back (std::make_unique<P> (ParameterID { ids::sat, 1 }, "Saturation", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::satMode, 1 }, "Saturation Mode", StringArray { "Clean", "Even", "Odd", "Crush", "Tube" }, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::satMode, 1 }, "Saturation Mode", StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A" }, 0));
     {
         NormalisableRange<float> fr (20, 20000); fr.setSkewForCentre (630);   // log-like: 630 Hz is the geometric centre of 20 Hz..20 kHz
         auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };

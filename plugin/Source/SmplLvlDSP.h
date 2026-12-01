@@ -118,7 +118,7 @@ struct Params
     int   airMode = 0;            // 0 Air 1 (top full, presence half), 1 Air 2 (presence full, top half), 2 Modern, 3 Vintage           // 0 Clean (plain shelf), 1 Smooth (HIGH boost rises half as much around 6.75 kHz), 2 Vintage (Smooth + 6 dB/oct low-pass at 18 kHz)
     float satAmount = 0;          // 0..1
     float satLoHz = 60, satHiHz = 20000;   // SAT only drives this band; below/above pass through clean
-    int   satMode = 0;            // 0 clean (fitted), 1 even, 2 odd, 3 crush, 4 tube (fitted, odd-only)
+    int   satMode = 0;            // 0 clean (fitted), 1 even, 2 odd, 3 crush, 4 tube (fitted, odd-only), 5 class A (fitted: level stage + bias + tone)
     float shape = 0;            // 0..1
     int   tone = 1;             // 0 brown, 1 pink, 2 white, 3 vocal
     float targetDb = -18;
