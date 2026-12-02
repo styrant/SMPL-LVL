@@ -17,6 +17,7 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
                                       A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + "%"; })));
     p.push_back (std::make_unique<P> (ParameterID { ids::gate, 1 }, "Gate", NormalisableRange<float> (-80, -20, 0.1f), -80.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { return v <= -79.5f ? String ("OFF") : String (roundToInt (v)) + " dB"; })));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::gateMode, 1 }, "Gate Mode", StringArray { "Smooth", "Hard" }, 0));
     p.push_back (std::make_unique<P> (ParameterID { ids::lowCut, 1 }, "Low Cut", NormalisableRange<float> (0, 1), 0.0f,
                                       A().withStringFromValueFunction ([] (float v, int) { const auto hz = lowCutHzFromNorm (v); return hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz"; })));
     p.push_back (std::make_unique<P> (ParameterID { ids::shape, 1 }, "Shape", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
@@ -86,7 +87,7 @@ SmplLvlProcessor::SmplLvlProcessor()
       apvts (*this, nullptr, "SMPL_LVL", createLayout())
 {
     raw = { apvts.getRawParameterValue (ids::inGain), apvts.getRawParameterValue (ids::outGain),
-            apvts.getRawParameterValue (ids::level), apvts.getRawParameterValue (ids::gate),
+            apvts.getRawParameterValue (ids::level), apvts.getRawParameterValue (ids::gate), apvts.getRawParameterValue (ids::gateMode),
             apvts.getRawParameterValue (ids::lowCut),
             apvts.getRawParameterValue (ids::shape), apvts.getRawParameterValue (ids::tone),
             apvts.getRawParameterValue (ids::target), apvts.getRawParameterValue (ids::shapeSpeed),
@@ -129,7 +130,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.inGainDb = raw.inGain->load();
     p.outGainDb = raw.outGain->load();
     p.amount = raw.level->load() / 100.0f;
-    p.gateDb = raw.gate->load();
+    p.gateDb = raw.gate->load(); p.gateMode = (int) raw.gateMode->load();
     p.lowCutHz = lowCutHzFromNorm (raw.lowCut->load());
     p.order = unpack (orderPacked.load());
     p.shape = raw.shape->load() / 100.0f;

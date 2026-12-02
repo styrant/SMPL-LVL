@@ -5,7 +5,7 @@
 
 namespace ids
 {
-    inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate",
+    inline constexpr auto inGain = "inGain", outGain = "outGain", level = "level", gate = "gate", gateMode = "gateMode",
                           lowCut = "lowCut", shape = "shape", tone = "tone",
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
@@ -77,7 +77,7 @@ private:
     void run (juce::AudioBuffer<float>&, bool forceBypass);
     struct Raw
     {
-        std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate;
+        std::atomic<float>* inGain; std::atomic<float>* outGain; std::atomic<float>* level; std::atomic<float>* gate; std::atomic<float>* gateMode;
         std::atomic<float>* lowCut; std::atomic<float>* shape; std::atomic<float>* tone;
         std::atomic<float>* target; std::atomic<float>* shapeSpeed; std::atomic<float>* shapeBoost; std::atomic<float>* shapeCut; std::atomic<float>* shapeDynamic; std::atomic<float>* shapeLo; std::atomic<float>* shapeHi;
         std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar;

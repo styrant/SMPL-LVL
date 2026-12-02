@@ -1581,6 +1581,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     for (float hz : { 40.0f, 60.0f, 80.0f, 100.0f, 120.0f }) lcDetents.push_back (SmplLvlProcessor::lowCutNormFromHz (hz));
     lowCut = std::make_unique<ui::LowCutSlider> (*this, *s.getParameter (ids::lowCut), lcDetents);
     gate = std::make_unique<ui::GateFader> (*this, *s.getParameter (ids::gate));
+    gateSel = std::make_unique<ui::ModeSwitch> (*this, *s.getParameter (ids::gateMode), StringArray { "Smooth", "Hard" }, StringArray { "gentle, -24 dB floor", "fast, full cut" });
     gateMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::level, 80.0f, std::array<int, 5> { 0, -20, -40, -60, -80 });
     level = mkKnob (*s.getParameter (ids::level), [] (float v) { return String (roundToInt (v * 100)); });
     levelMeter = std::make_unique<ui::MeterBar> (*this, ui::MeterBar::centre, 14.0f, std::array<int, 5> { 14, 7, 0, -7, -14 });
@@ -1677,8 +1678,8 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
 
     auto& sLC = *slots[smpl::kLowCut]; sLC.addAndMakeVisible (*lowCut);
     sLC.layout = [this, ctrl, dbtn] (Rectangle<int> r) { lowCut->setBounds (ctrl (r)); dbtn (smpl::kLowCut, r); };
-    auto& sG = *slots[smpl::kGate]; sG.addAndMakeVisible (*gate); sG.addAndMakeVisible (*gateMeter);
-    sG.layout = [this, ctrl, meterAt, dbtn] (Rectangle<int> r) { gate->setBounds (ctrl (r)); gateMeter->setBounds (meterAt (r, 3, 12)); slots[smpl::kGate]->ledRect = gateMeter->getBounds().toFloat().withSize (6, 6).translated (-0.5f, 62); dbtn (smpl::kGate, r); };
+    auto& sG = *slots[smpl::kGate]; sG.addAndMakeVisible (*gate); sG.addAndMakeVisible (*gateMeter); sG.addAndMakeVisible (*gateSel);
+    sG.layout = [this, ctrl, sub, meterAt, dbtn] (Rectangle<int> r) { gate->setBounds (ctrl (r)); gateSel->setBounds (sub (r, 90)); gateMeter->setBounds (meterAt (r, 3, 12)); slots[smpl::kGate]->ledRect = gateMeter->getBounds().toFloat().withSize (6, 6).translated (-0.5f, 62); dbtn (smpl::kGate, r); };
     auto& sL = *slots[smpl::kLevel]; sL.addAndMakeVisible (*level); sL.addAndMakeVisible (*levelMeter); sL.addAndMakeVisible (*levelRead);
     sL.layout = [this, ctrl, sub, meterAt, dbtn] (Rectangle<int> r) { level->setBounds (ctrl (r)); levelMeter->setBounds (meterAt (r, kKnob / 2 + 3, 9)); levelRead->setBounds (sub (r, r.getWidth())); dbtn (smpl::kLevel, r); };
     auto& sS = *slots[smpl::kShape]; sS.addAndMakeVisible (*shape); sS.addAndMakeVisible (*toneSel);

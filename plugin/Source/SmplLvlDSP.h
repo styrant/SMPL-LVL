@@ -107,6 +107,7 @@ struct Params
     float inGainDb = 0, outGainDb = 0;
     float amount = 0.5f;        // 0..1 leveller
     float gateDb = -80;         // <= -80 = off
+    int   gateMode = 0;         // 0 Smooth, 1 Hard
     float lowCutHz = 0;         // 0 = off
     Order order = kDefaultOrder;   // module ids in signal order (see Module)
     float deessAmount = 0;        // smart mode, 0..1
@@ -161,6 +162,7 @@ public:
         det[0].highShelf (sr, 1500, 4, .707);
         det[1].highPass (sr, 38, .5);
         gdet[0] = det[0]; gdet[1] = det[1];
+        hRise = 1 - std::exp (-1.0 / (0.0001 * sr)); hFall = std::exp (-1.0 / (0.008 * sr));
         for (int c = 0; c < kMaxCh; ++c) { kDry[c][0] = kWet[c][0] = det[0]; kDry[c][1] = kWet[c][1] = det[1]; }
         luA = std::exp (-1.0 / (kLufsWindowS * sr));
         detAlpha = std::exp (-1.0 / (0.05 * sr));
@@ -181,7 +183,7 @@ public:
     void reset()
     {
         for (auto& b : det) b.reset();
-        ms = 0; g = 0; lastL = -120; lvSt = lvGs = lvGg = lvPk = 0; lvClosed = false; lvHold = 0; gms = 0; gg = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
+        ms = 0; g = 0; lastL = -120; lvSt = lvGs = lvGg = lvPk = 0; lvClosed = false; lvHold = 0; gms = 0; gg = 0; hPk = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
         cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
@@ -378,7 +380,8 @@ private:
 
     // gate: own detector at its position in the chain
     Biquad gdet[2];
-    double gms = 0, gg = 0;   // gate gain in dB (0 open, -24 closed)
+    double gms = 0, gg = 0;   // gate gain in dB (0 open, -24 closed; -80 in Hard)
+    double hPk = 0, hRise = 0.2, hFall = 0.999;
     bool gateClosed = false;
     int holdLeft = 0;
     static constexpr double kGateClosedDb = -24.0;
@@ -396,18 +399,25 @@ private:
         return 10 * std::log10 (state + 1e-12) + cal;
     }
 
-    // Gate: 3 dB hysteresis, 50 ms hold, opens in ~10 ms, closes at 30 dB/s to -24 dB.
+    // Gate SMOOTH: 3 dB hysteresis, 50 ms hold, opens in ~10 ms, closes at 30 dB/s to -24 dB.
+    // Gate HARD: fast peak detector (0.1 ms rise / 8 ms fall), 4 dB hysteresis, 10 ms hold, opens in ~0.5 ms, closes at 1500 dB/s to -80 dB (~55 ms).
     inline void gateModule (double* x, int numCh, const Params& p)
     {
-        const double L = detect (gdet, gms, x, numCh);
+        const bool hard = p.gateMode == 1;
+        double pk = 0; for (int c = 0; c < numCh; ++c) pk = std::max (pk, std::abs (x[c]));
+        hPk = pk > hPk ? hPk + (pk - hPk) * hRise : hPk * hFall;
+        const double Ls = detect (gdet, gms, x, numCh);
+        const double L = hard ? 20 * std::log10 (hPk + 1e-9) - 3.0 : Ls;   // sine peak -> rms-equivalent, like the threshold scale
+        const double hyst = hard ? 4.0 : kGateHystDb, holdS = hard ? 0.010 : kGateHoldS;
         const bool on = p.gateDb > -80;
         if (! on) gateClosed = false;
         else if (gateClosed) { if (L >= p.gateDb) gateClosed = false; }
-        else if (L < p.gateDb - kGateHystDb) { if (++holdLeft > (int) (kGateHoldS * sr)) { gateClosed = true; holdLeft = 0; } }
+        else if (L < p.gateDb - hyst) { if (++holdLeft > (int) (holdS * sr)) { gateClosed = true; holdLeft = 0; } }
         else holdLeft = 0;
 
-        const double target = gateClosed ? kGateClosedDb : 0.0;
-        gg = gg > target ? std::max (target, gg - 30.0 / sr) : std::min (target, gg + kGateOpenDbPerSec / sr);
+        const double target = gateClosed ? (hard ? -80.0 : kGateClosedDb) : 0.0;
+        const double down = hard ? 1500.0 : 30.0, up = hard ? 160000.0 : kGateOpenDbPerSec;
+        gg = gg > target ? std::max (target, gg - down / sr) : std::min (target, gg + up / sr);
         if (gg < -1e-6)
         {
             const double lin = std::pow (10.0, gg / 20);
