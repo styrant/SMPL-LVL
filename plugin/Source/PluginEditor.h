@@ -18,6 +18,7 @@ class TrimMeter;
 class GainMeter;
 class Graph;
 class IconButton;
+class PresetBar;
 class ViewPopup;
 class AdvancedPanel;
 class ToggleBtn;
@@ -89,6 +90,7 @@ private:
     std::array<std::unique_ptr<ui::PowerToggle>, smpl::kNumModules> powerBtns;
     void refreshGrey();
     std::unique_ptr<ui::IconButton> deltaBtn;
+    std::unique_ptr<ui::PresetBar> presetBar;
     std::unique_ptr<juce::ParameterAttachment> deltaAtt;
     int deltaVal = 0;
     std::array<std::unique_ptr<ui::Slot>, smpl::kNumModules> slots;   // indexed by smpl::Module id

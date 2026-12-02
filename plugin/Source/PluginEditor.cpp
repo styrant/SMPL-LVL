@@ -1515,6 +1515,111 @@ private:
     UpdateCheck upd;
 };
 
+// ---------------------------------------------------------------- preset bar: < name v >
+// "Init" resets every control and the module order; user presets are XML files in Documents/SMPL VOX/Presets.
+class PresetBar final : public Component, Themed
+{
+public:
+    explicit PresetBar (SmplLvlEditor& e) : Themed (e) {}
+
+    static File folder() { return File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("SMPL VOX").getChildFile ("Presets"); }
+    static Array<File> list()
+    {
+        auto a = folder().findChildFiles (File::findFiles, false, "*.smplvox");
+        a.sort();
+        return a;
+    }
+    String current() const { return ed.proc.apvts.state.getProperty ("preset", "Init").toString(); }
+
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (th().well); g.fillRoundedRectangle (r, 8);
+        g.setColour (th().edge); g.drawRoundedRectangle (r.reduced (0.5f), 8, 1);
+        g.setColour (th().dim); g.setFont (uiFont (13.0f, true));
+        g.drawText ("<", prevRect(), Justification::centred);
+        g.drawText (">", nextRect(), Justification::centred);
+        g.setColour (th().ink); g.setFont (uiFont (12.0f, true));
+        g.drawText (current(), nameRect().reduced (4, 0), Justification::centred, true);
+    }
+    void mouseUp (const MouseEvent& e) override
+    {
+        if (prevRect().contains (e.position)) step (-1);
+        else if (nextRect().contains (e.position)) step (1);
+        else showMenu();
+    }
+
+private:
+    Rectangle<float> prevRect() const { return { 0, 0, 24, (float) getHeight() }; }
+    Rectangle<float> nextRect() const { return { (float) getWidth() - 24, 0, 24, (float) getHeight() }; }
+    Rectangle<float> nameRect() const { return getLocalBounds().toFloat().reduced (24, 0); }
+
+    void step (int d)
+    {
+        auto a = list();   // Init sits before the user presets
+        int i = 0;
+        for (int k = 0; k < a.size(); ++k) if (a[k].getFileNameWithoutExtension() == current()) i = k + 1;
+        const int n = a.size() + 1;
+        i = (i + d + n) % n;
+        if (i == 0) loadInit(); else load (a[i - 1]);
+    }
+    void showMenu()
+    {
+        auto a = list();
+        PopupMenu m;
+        m.addItem (1, "Init", true, current() == "Init");
+        if (! a.isEmpty()) m.addSeparator();
+        for (int k = 0; k < a.size(); ++k) m.addItem (100 + k, a[k].getFileNameWithoutExtension(), true, a[k].getFileNameWithoutExtension() == current());
+        m.addSeparator();
+        m.addItem (2, "Save preset...");
+        m.addItem (3, "Delete \"" + current() + "\"", current() != "Init" && folder().getChildFile (current() + ".smplvox").existsAsFile());
+        m.addItem (4, "Open preset folder");
+        SafePointer<PresetBar> self (this);
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (this).withMinimumWidth (getWidth()), [self, a] (int r)
+        {
+            if (self == nullptr || r == 0) return;
+            if (r == 1) self->loadInit();
+            else if (r >= 100) self->load (a[r - 100]);
+            else if (r == 2) self->askSave();
+            else if (r == 3) { self->folder().getChildFile (self->current() + ".smplvox").moveToTrash(); self->loadInit(); }
+            else if (r == 4) { folder().createDirectory(); folder().startAsProcess(); }
+        });
+    }
+    void setName (const String& n) { ed.proc.apvts.state.setProperty ("preset", n, nullptr); repaint(); }
+    void loadInit()
+    {
+        for (auto* p : ed.proc.getParameters())
+            if (auto* rp = dynamic_cast<RangedAudioParameter*> (p)) rp->setValueNotifyingHost (rp->getDefaultValue());
+        ed.proc.setOrder (smpl::kDefaultOrder);
+        setName ("Init");
+    }
+    void load (const File& f)
+    {
+        if (auto xml = parseXML (f))
+        {
+            MemoryBlock mb; AudioProcessor::copyXmlToBinary (*xml, mb);
+            ed.proc.setStateInformation (mb.getData(), (int) mb.getSize());
+            setName (f.getFileNameWithoutExtension());
+        }
+    }
+    void askSave()
+    {
+        auto* w = new AlertWindow ("Save preset", "Preset name:", MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", current() == "Init" ? String() : current());
+        w->addButton ("Save", 1, KeyPress (KeyPress::returnKey));
+        w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+        SafePointer<PresetBar> self (this);
+        w->enterModalState (true, ModalCallbackFunction::create ([self, w] (int r)
+        {
+            const auto name = File::createLegalFileName (w->getTextEditorContents ("name").trim());
+            if (self == nullptr || r != 1 || name.isEmpty() || name == "Init") return;
+            folder().createDirectory();
+            self->setName (name);
+            if (auto xml = self->ed.proc.apvts.copyState().createXml()) xml->writeTo (folder().getChildFile (name + ".smplvox"));
+        }), true);
+    }
+};
+
 } // namespace ui
 
 // ================================================================ editor
@@ -1559,6 +1664,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     using ui::Knob;
 
     viewBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::palette);
+    presetBar = std::make_unique<ui::PresetBar> (*this);
     bypassBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::power);
     cogBtn = std::make_unique<ui::IconButton> (*this, ui::IconButton::cog);
     bypassBtn->accentWhenOn = true;
@@ -1705,7 +1811,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     advanced = std::make_unique<ui::AdvancedPanel> (*this, s);
     viewPopup = std::make_unique<ui::ViewPopup> (*this);
 
-    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), bypassBtn.get(), matchBtn.get(), deltaBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(), spectrum.get() })
+    for (Component* c : std::initializer_list<Component*> { viewBtn.get(), presetBar.get(), bypassBtn.get(), matchBtn.get(), deltaBtn.get(), cogBtn.get(), inMeter.get(), outMeter.get(), spectrum.get() })
         content.addAndMakeVisible (c);
     for (auto& sl : slots) content.addAndMakeVisible (*sl);
     content.addChildComponent (advanced.get());
@@ -1843,6 +1949,7 @@ void SmplLvlEditor::layoutContent()
     deltaBtn->setBounds (W - kPad - 28 - 72, 20, 28, 28);
     cogBtn->setBounds (W - kPad - 28 - 108, 20, 28, 28);
     viewPopup->setBounds (kPad, 54, 230, 158);
+    presetBar->setBounds (kPad + 38, 20, 200, 28);   // left of the title, next to View
 
     inMeter->setBounds (kPad, 58, 28, 201);
     outMeter->setBounds (W - kPad - 28, 58, 28, 201);
