@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.9.0";
+static constexpr const char* kToolVersion = "0.9.1";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -66,9 +66,9 @@ static double pdb (double pow) { return 10.0 * std::log10 (std::max (pow, 1e-24)
 static var num (double v, int places = 3) { if (! std::isfinite (v)) return {}; const double m = std::pow (10.0, places); return std::round (v * m) / m; }
 
 // ======================================================================= capture types and parameter roles
-enum Type { compression = 1, saturation = 2, other = 3, target = 4, deesser = 5 };
-static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : t == target ? "target" : t == deesser ? "deesser" : "other"; }
-static int typeFromName (const String& n) { return n == "compression" ? compression : n == "saturation" ? saturation : n == "target" ? target : n == "deesser" ? deesser : other; }
+enum Type { compression = 1, saturation = 2, other = 3, target = 4, deesser = 5, stereo = 6 };
+static String typeName (int t) { return t == compression ? "compression" : t == saturation ? "saturation" : t == target ? "target" : t == deesser ? "deesser" : t == stereo ? "stereo" : "other"; }
+static int typeFromName (const String& n) { return n == "compression" ? compression : n == "saturation" ? saturation : n == "target" ? target : n == "deesser" ? deesser : n == "stereo" ? stereo : other; }
 
 enum class Policy { grid, allChoices, fixed };
 struct RoleDef { String key, label, hint; Policy policy; int n; bool sweep; };
@@ -116,6 +116,16 @@ static std::vector<RoleDef> rolesFor (int type)
             { "mode",      "MODE (split / wide)",     "split-band or whole-signal",                   Policy::allChoices, 0, false },
             { "smart",     "AUTO / SMART",            "",                                             Policy::allChoices, 0, false },
             { "listen",    "LISTEN / AUDITION",       "held off",                                     Policy::fixed, 0, false },
+        };
+    if (type == stereo)
+        return {
+            { "amount",   "AMOUNT / WIDTH / MIX / SEND", "how much of the effect",                    Policy::grid, 5, true },
+            { "time",     "TIME / SIZE / DECAY / DELAY", "",                                          Policy::grid, 3, false },
+            { "rate",     "RATE / SPEED",               "chorus, flanger, phaser",                    Policy::grid, 3, false },
+            { "depth",    "DEPTH / INTENSITY",          "",                                           Policy::grid, 3, false },
+            { "feedback", "FEEDBACK / REGEN",           "",                                           Policy::grid, 3, false },
+            { "mode",     "MODE / TYPE / STYLE",        "e.g. Chorus / Flanger, Room / Plate / Hall",  Policy::allChoices, 0, false },
+            { "dryWet",   "DRY/WET (if separate)",      "held fixed",                                 Policy::fixed, 0, false },
         };
     return {
         { "main",     "MAIN CONTROL", "the control that matters most", Policy::grid, 5, true },
@@ -874,6 +884,17 @@ struct Stim
         for (auto y : v) x.push_back ((float) (y / pk * std::pow (10.0, L / 20)));
         auto& g = addSeg ("transients", s, len); g.level = L; g.freq = 1.0 / everySec;
     }
+    // single-sample clicks with long gaps: impulse response per channel (delay taps, reverb tails)
+    void impulses (double L, int count, double gapSec)
+    {
+        for (int k = 0; k < count; ++k)
+        {
+            const auto s = now(), len = smp (gapSec);
+            x.resize ((size_t) (s + len), 0.0f);
+            x[(size_t) s + (size_t) smp (0.01)] = (float) std::pow (10.0, L / 20);
+            auto& g = addSeg ("impulse", s, len); g.level = L;
+        }
+    }
     // same RMS, different peakiness: separates peak, true-peak and RMS detection
     void crestSet (double Lrms, double sec)
     {
@@ -1026,6 +1047,19 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         }
         for (double L : { -24.0, -12.0 }) s.pinkLevel (L, 2.0);
         s.transients (-6, 0.5, 2.0);
+    }
+    else if (type == stereo)
+    {
+        // stereo / modulation / space (width, chorus, flanger, delay, reverb): mono in, stereo out, full audio kept
+        s.staircase (1000, -48, 0, 6, 0.4, "static_step");
+        s.silence (0.5);
+        s.impulses (-6, 3, 3.0);                                               // delay taps and reverb tails, per channel
+        for (double L : { -24.0, -12.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (3.0); }
+        for (double f : { 200.0, 1000.0, 5000.0 }) s.tone (f, -18, 6.0);       // long tones: modulation rate and depth
+        s.silence (0.5);
+        for (double L : { -24.0, -12.0 }) s.pinkLevel (L, 3.0);
+        s.transients (-6, 0.5, 2.0);
+        s.silence (2.0);
     }
     else
     {
@@ -1342,6 +1376,108 @@ static double lufs (const std::vector<float>& x, double sr)
         if (-0.691 + pdb (e) > -70) { s += e; ++n; }
     }
     return n ? -0.691 + pdb (s / n) : std::numeric_limits<double>::quiet_NaN();
+}
+
+// stereo numbers for a segment (mono in, stereo out). M = (L+R)/2, S = (L-R)/2.
+//   mid_db / side_db: level against the input; lr_corr: L-R correlation (1 = mono, 0 = fully wide, <0 = out of phase)
+//   side_delay_ms / side_match: lag (0..60 ms) where S best matches the input, and how well (1 = a clean delayed copy)
+//   impulse: per channel peak time, first echo after the direct sound, decay (T20 x 3, ms)
+//   tone: per channel delay modulation (depth ms, rate Hz) and amplitude modulation (dB) - chorus / flanger
+static var measureStereo (const Seg& sg, const std::vector<float>& in, const std::vector<float>& L, const std::vector<float>& R, double sr)
+{
+    auto* o = new DynamicObject();
+    const int64 a = sg.aStart, n = std::min<int64> (sg.aLen, (int64) L.size() - a);
+    if (n <= 16) return var (o);
+    double ex = 0, em = 0, es = 0, ell = 0, err = 0, elr = 0;
+    for (int64 i = a; i < a + n; ++i)
+    {
+        const double m = 0.5 * (L[(size_t) i] + R[(size_t) i]), s = 0.5 * (L[(size_t) i] - R[(size_t) i]);
+        ex += (double) in[(size_t) i] * in[(size_t) i]; em += m * m; es += s * s;
+        ell += (double) L[(size_t) i] * L[(size_t) i]; err += (double) R[(size_t) i] * R[(size_t) i]; elr += (double) L[(size_t) i] * R[(size_t) i];
+    }
+    o->setProperty ("mid_db", num (pdb (em / std::max (ex, 1e-30)), 2));
+    o->setProperty ("side_db", num (pdb (es / std::max (ex, 1e-30)), 2));
+    o->setProperty ("lr_corr", num (elr / std::sqrt (std::max (ell * err, 1e-30)), 3));
+    const auto& k = sg.kind;
+    if (k == "pink" || k == "stem" || k == "transients")   // S against the delayed input
+    {
+        const int64 maxLag = (int64) (0.06 * sr), m = std::min<int64> (n, (int64) sr);
+        double best = 0, exx = 0; int64 bl = 0;
+        for (int64 i = a; i < a + m; ++i) exx += (double) in[(size_t) i] * in[(size_t) i];
+        for (int64 lag = 0; lag <= maxLag; ++lag)
+        {
+            double c = 0, e2 = 0;
+            for (int64 i = a + lag; i < a + m; ++i) { const double s = 0.5 * (L[(size_t) i] - R[(size_t) i]); c += s * in[(size_t) (i - lag)]; e2 += s * s; }
+            const double r = c / std::sqrt (std::max (exx * e2, 1e-30));
+            if (std::abs (r) > std::abs (best)) { best = r; bl = lag; }
+        }
+        o->setProperty ("side_delay_ms", num (1000.0 * (double) bl / sr, 3));
+        o->setProperty ("side_match", num (best, 3));
+    }
+    if (k == "impulse")
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto& y = c == 0 ? L : R;
+            const int64 b = sg.start, len = std::min<int64> (sg.len, (int64) y.size() - b);
+            int64 pk = 0; double pv = 0;
+            for (int64 i = 0; i < len; ++i) if (std::abs (y[(size_t) (b + i)]) > pv) { pv = std::abs (y[(size_t) (b + i)]); pk = i; }
+            const int64 click = (int64) std::llround (0.01 * sr), gap = (int64) (0.001 * sr);
+            int64 echo = -1;   // first sample >= -20 dB of the peak, more than 1 ms away from the strongest one
+            for (int64 i = click; i < len; ++i) if (std::abs (y[(size_t) (b + i)]) > 0.1 * pv && std::abs (i - pk) > gap && i > click + gap) { echo = i; break; }
+            std::vector<double> sch ((size_t) len + 1, 0.0);   // Schroeder backward integral
+            for (int64 i = len - 1; i >= 0; --i) sch[(size_t) i] = sch[(size_t) i + 1] + (double) y[(size_t) (b + i)] * y[(size_t) (b + i)];
+            int64 t5 = -1, t25 = -1;
+            for (int64 i = click; i < len; ++i)
+            {
+                const double d = pdb (sch[(size_t) i] / std::max (sch[(size_t) click], 1e-30));
+                if (t5 < 0 && d <= -5) t5 = i;
+                if (t25 < 0 && d <= -25) { t25 = i; break; }
+            }
+            const String ch = c == 0 ? "L_" : "R_";
+            o->setProperty (ch + "peak_ms", num (1000.0 * (double) (pk - click) / sr, 3));
+            if (echo >= 0) o->setProperty (ch + "first_echo_ms", num (1000.0 * (double) (echo - click) / sr, 3));
+            if (t5 >= 0 && t25 > t5) o->setProperty (ch + "decay_ms", num (3000.0 * (double) (t25 - t5) / sr, 1));
+        }
+    }
+    if ((k == "tone" || k == "tone_high") && sg.freq > 0)   // block demodulation: phase -> delay over time
+    {
+        const int64 blk = std::max<int64> (8, (int64) std::llround (sr * 0.005)), nb = n / blk;
+        const double w = 2 * kPi * sg.freq / sr;
+        for (int c = 0; c < 2 && nb > 8; ++c)
+        {
+            const auto& y = c == 0 ? L : R;
+            std::vector<double> dl ((size_t) nb), am ((size_t) nb);
+            double prev = 0, unw = 0;
+            for (int64 j = 0; j < nb; ++j)
+            {
+                double re = 0, im = 0, rx = 0, ix = 0;
+                for (int64 i = a + j * blk; i < a + (j + 1) * blk; ++i)
+                {
+                    const double ph = w * (double) i;
+                    re += y[(size_t) i] * std::cos (ph); im -= y[(size_t) i] * std::sin (ph);
+                    rx += in[(size_t) i] * std::cos (ph); ix -= in[(size_t) i] * std::sin (ph);
+                }
+                const double p = std::atan2 (im, re) - std::atan2 (ix, rx);
+                if (j > 0) { double d = p - prev; while (d > kPi) d -= 2 * kPi; while (d < -kPi) d += 2 * kPi; unw += d; } else unw = p;
+                prev = p;
+                dl[(size_t) j] = -unw / w / sr * 1000.0;   // ms
+                am[(size_t) j] = db (std::hypot (re, im) / std::max (std::hypot (rx, ix), 1e-30));
+            }
+            double mean = 0; for (auto v : dl) mean += v; mean /= (double) nb;
+            double mx = -1e9, mn = 1e9, amx = -1e9, amn = 1e9; int zc = 0;
+            for (int64 j = 0; j < nb; ++j)
+            {
+                mx = std::max (mx, dl[(size_t) j]); mn = std::min (mn, dl[(size_t) j]); amx = std::max (amx, am[(size_t) j]); amn = std::min (amn, am[(size_t) j]);
+                if (j > 0 && (dl[(size_t) j - 1] - mean) * (dl[(size_t) j] - mean) < 0) ++zc;
+            }
+            const String ch = c == 0 ? "L_" : "R_";
+            o->setProperty (ch + "mod_depth_ms", num (0.5 * (mx - mn), 4));
+            o->setProperty (ch + "mod_rate_hz", num (0.5 * zc / ((double) n / sr), 3));
+            o->setProperty (ch + "amp_mod_db", num (amx - amn, 2));
+        }
+    }
+    return var (o);
 }
 
 static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::vector<float>& out, const std::vector<float>& genv, double sr)
@@ -1896,7 +2032,15 @@ static int runJob (Job job)
             else if (job.audioMode == 0)
             {
                 audioFile = "takes/" + name + ".res.flac";
-                writeCompact (outDir.getChildFile (audioFile), r.out, st.x, genv, keepMask (st.segs, n, sr, kind == "sweep"), sr, flacGain, regions);
+                // stereo output (width, chorus, reverb...) can't be rebuilt from the mono gain model: keep everything
+                bool stereoOut = job.type == stereo;
+                if (! stereoOut && r.out.size() > 1)
+                {
+                    double dd = 0, ee = 0;
+                    for (int64 i = 0; i < n; ++i) { const double d = r.out[0][(size_t) i] - r.out[1][(size_t) i]; dd += d * d; ee += (double) r.out[0][(size_t) i] * r.out[0][(size_t) i]; }
+                    stereoOut = dd > ee * 1e-6;   // channels differ by more than -60 dB
+                }
+                writeCompact (outDir.getChildFile (audioFile), r.out, st.x, genv, keepMask (st.segs, n, sr, kind == "sweep" || stereoOut), sr, flacGain, regions);
             }
             if (job.npy) { std::vector<float> il; for (int64 i = 0; i < n; ++i) for (auto* p : ch) il.push_back (p[i]); writeNpy (outDir.getChildFile ("takes/" + name + ".npy"), il.data(), (int64) il.size(), (int) ch.size()); }
 
@@ -1943,6 +2087,7 @@ static int runJob (Job job)
                 row->setProperty ("stimulus_split", sg.stimSplit);
                 const auto m = measureSeg (sg, st.x, y, genv, sr);
                 row->setProperty ("m", m);
+                if (r.out.size() > 1) row->setProperty ("stereo", measureStereo (sg, st.x, r.out[0], r.out[1], sr));
                 const var rowVar (row);   // owns the row from here on
                 out.segLines << json1 (rowVar) << "\n";
                 s.segs.push_back (rowVar);
