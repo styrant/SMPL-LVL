@@ -135,6 +135,7 @@ struct Params
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
+    float stereoWidth = 0;        // FX: STEREO amount 0..1 (0 = off), after the module chain
 };
 
 class Engine
@@ -176,6 +177,7 @@ public:
         for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
         for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); }
         dPos = 0;
+        stBuf.assign ((size_t) std::max (1, (int) std::lround (kStereoDelayS * sr)), 0.0);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
         reset();
     }
@@ -203,6 +205,7 @@ public:
         std::fill (std::begin (gApplied), std::end (gApplied), 99.0);
         haveLong = false;
         inMs = outMs = 0;
+        std::fill (stBuf.begin(), stBuf.end(), 0.0); stPos = 0; stW = 0;
     }
 
     // ch: array of channel pointers (1 or 2), processed in place.
@@ -239,6 +242,7 @@ public:
         lastCompChar = p.compChar;
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
+        const double stA = 1 - std::exp (-1.0 / (0.02 * sr));   // STEREO amount smoothing
         const double mbStep = 1.0 / (0.02 * sr), matchA = 1 - std::exp (-1.0 / (0.3 * sr));   // 20 ms A/B crossfade
 
         int done = 0;
@@ -284,6 +288,15 @@ public:
                         latAt = latUpTo;
                     }
                 }
+                // FX: STEREO (measured width): the mid, delayed 8.6 ms, is added to L and taken from R.
+                // Mid is untouched, so it folds back to mono exactly.
+                if (numCh == 2 && ! stBuf.empty())
+                {
+                    stW += (p.stereoWidth - stW) * stA;
+                    const double m = 0.5 * (x[0] + x[1]), d = stBuf[(size_t) stPos];
+                    stBuf[(size_t) stPos] = m; stPos = (stPos + 1) % (int) stBuf.size();
+                    if (stW > 1e-6) { const double sd = stW * d; x[0] += sd; x[1] -= sd; }
+                }
                 if (p.delta == 1)       for (int c = 0; c < numCh; ++c) dk[c] = x[c] - dry[c] * inG;          // everything SMPL VOX changes
                 else if (dm >= 0)       for (int c = 0; c < numCh; ++c) dk[c] = ring (dOut[c], dk[c], latency() - latAt, true);   // align to full latency
                 dPos = (dPos + 1) % (int) dPre[0].size();
@@ -323,6 +336,9 @@ public:
 
         publish (shOn);
     }
+
+    static constexpr double kStereoDelayS = 0.008604;   // measured: side = input delayed 8.604 ms, gain = amount
+    std::vector<double> stBuf; int stPos = 0; double stW = 0;
 
     // delta delay lines (one write per sample at dPos; read d samples back)
     std::vector<double> dPre[kMaxCh], dOut[kMaxCh];

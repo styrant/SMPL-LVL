@@ -32,6 +32,8 @@ class Spectrum;
 class ModeSwitch;
 class DeltaBtn;
 class PowerToggle;
+class PageTabs;
+class FxSend;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -105,6 +107,17 @@ private:
     std::unique_ptr<juce::ParameterAttachment> bypassAtt, matchAtt;
     bool matched = false;
     bool bypassed = false;
+
+    // FX page (MIX | FX tabs); the MIX page gets a send strip with each FX amount
+    std::unique_ptr<ui::PageTabs> pageTabs;
+    static constexpr int kNumFx = 4;   // STEREO, DIMENSION, DELAY, REVERB (only STEREO is built so far)
+    std::array<std::unique_ptr<ui::Slot>, kNumFx> fxSlots;
+    std::array<std::unique_ptr<ui::FxSend>, kNumFx> fxSends;
+    std::unique_ptr<ui::GateFader> stereoF;
+    std::unique_ptr<ui::PowerToggle> stereoPower;
+    std::vector<std::unique_ptr<ui::Readout>> fxLabels;
+    int page = 0;
+    void setPage (int p);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlEditor)
 };

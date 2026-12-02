@@ -8,7 +8,7 @@ Read CLAUDE.md first. Branch: `ccr-eb620521-xdmhuj` (commit and push there; no P
 - Never name the commercial reference plug-ins in the product or repo; call them "reference captures".
 - Isolate modules when comparing (other SMPL VOX modules off, Level = 0).
 
-## Current state (SMPL VOX 0.9.8, smpl-capture 0.9.0)
+## Current state (SMPL VOX 0.9.9, smpl-capture 0.9.0)
 - **COMP** (`plugin/Source/SmplLvlDSP.h`, compModule): fitted to two reference captures. Static curve out = G·a/(1+(G−1)a), G=10^(D/20).
   Linked true-peak detector (4× Kaiser-sinc, ±10 taps), lookahead 64 + 10 = compLA 74, hold 3.369 ms, slow stage charge 0.2068 s,
   release 0.7098·(D/18)^−0.4758 with gap speed-up k 0.3457 exp 0.6068, second slow stage 38.5 ms, attack 0.4586 ms, smoothing 5.5 ms, trim −0.2198 dB. Plug-in latency 609.

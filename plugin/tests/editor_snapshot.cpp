@@ -42,6 +42,22 @@ int main (int argc, char** argv)
         out.deleteFile(); juce::FileOutputStream os (out); juce::PNGImageFormat().writeImageToStream (img, os);
     };
     snap (juce::String (argv[2]) + "_main.png");
+    {   // FX page preview: STEREO on, swap the slot row (wide FX slots) and hide the send strip
+        setP ("onStereo", 1); feed (200);
+        snap (juce::String (argv[2]) + "_mixfx.png");
+        std::function<void (juce::Component&, bool)> swap = [&] (juce::Component& c, bool fx)
+        {
+            for (auto* k : c.getChildren())
+            {
+                if (k->getHeight() == 173 && k->getY() == 250) k->setVisible ((k->getWidth() > 200) == fx);
+                else if (k->getHeight() == 34 && k->getY() == 428) k->setVisible (! fx);
+                else swap (*k, fx);
+            }
+        };
+        swap (*ed, true); feed (200);
+        snap (juce::String (argv[2]) + "_fx.png");
+        swap (*ed, false); setP ("onStereo", 0); feed (100);
+    }
     setP ("onGate", 0); setP ("onEq", 0);
     feed (200);
     snap (juce::String (argv[2]) + "_modoff.png");

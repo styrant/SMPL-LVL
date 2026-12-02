@@ -75,6 +75,9 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
         for (int id = 0; id < smpl::kNumModules; ++id)
             p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::moduleOn (id), 1 }, names[id], true));
     }
+    // FX page
+    p.push_back (std::make_unique<P> (ParameterID { ids::stereo, 1 }, "Stereo Width", NormalisableRange<float> (0, 100, 0.1f), 50.0f, A().withStringFromValueFunction (pct)));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::stereoOn, 1 }, "Stereo On", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::bypass, 1 }, "Bypass", false));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::matchBypass, 1 }, "Matched Bypass", false));
     return { p.begin(), p.end() };
@@ -101,6 +104,7 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::satLo), apvts.getRawParameterValue (ids::satHi), apvts.getRawParameterValue (ids::satTrim), apvts.getRawParameterValue (ids::satMix),
             apvts.getRawParameterValue (ids::eqAir), apvts.getRawParameterValue (ids::airMode) };
     for (int id = 0; id < smpl::kNumModules; ++id) modOn[(size_t) id] = apvts.getRawParameterValue (ids::moduleOn (id));
+    stereoAmt = apvts.getRawParameterValue (ids::stereo); stereoOn = apvts.getRawParameterValue (ids::stereoOn);
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
@@ -157,6 +161,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     p.satLoHz = raw.satLo->load(); p.satHiHz = raw.satHi->load();
     p.delta = (int) raw.delta->load();
     p.matchedBypass = raw.matchBypass->load() > 0.5f;
+    p.stereoWidth = stereoOn->load() > 0.5f ? stereoAmt->load() / 100.0f : 0.0f;
     // a switched-off module gets its neutral setting (bit-transparent, latency kept)
     const auto off = [this] (int id) { return modOn[(size_t) id]->load() < 0.5f; };
     if (off (smpl::kLowCut)) p.lowCutHz = 0;
