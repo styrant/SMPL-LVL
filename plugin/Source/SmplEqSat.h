@@ -199,7 +199,6 @@ public:
         }
         for (auto& v : h) v /= sum;
         aLev = 1 - std::exp (-1.0 / (0.3 * sr));
-        caMsA = 1 - std::exp (-1.0 / (0.02 * sr));
         moveDecay = std::exp (-1.0 / (0.25 * sr));
         aMix = 1 - std::exp (-1.0 / (0.003 * sr));
         fadeStep = 1.0 / (0.020 * sr);
@@ -213,7 +212,7 @@ public:
 
     void reset()
     {
-        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {}; for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1); caGainO.fill (1); caMs.fill (0);
+        cv.fill (0); dcX.fill (0); dcY.fill (0); for (auto& c : teq) for (auto& z : c) z = {}; for (auto& c : caq) for (auto& z : c) z = {}; caSet = 0; caEnv.fill (0); caGain.fill (1); for (auto& z : caPre) z = 0; for (auto& z : caInv) z = 0; for (auto& z : caPreH) z.fill (0);
         for (auto& c : xh) c.fill (0);
         for (auto& c : zh) c.fill (0);
         pin = pout = 1e-9; comp = 1; pos = 0; zpos.fill (0); active = 0;
@@ -243,7 +242,8 @@ public:
         {
             auto& X = xh[(size_t) c];
             X[(size_t) pos] = x[c];
-            if (caOn) classALevel (x[c], c);   // CLASS A level stage runs on the input before the curve
+            double xp = 0;
+            if (caOn) { xp = caShelf (x[c], caPre[(size_t) c], false); caPreH[(size_t) c][(size_t) pos] = xp; classALevel (xp, c); }   // CLASS A / MODEL B: treble lift, then the level stage
             // polyphase 2x upsampling: two oversampled values per input sample
             double up[2];
             for (int ph = 0; ph < 2; ++ph)
@@ -252,13 +252,22 @@ public:
                 for (int k = ph, j = 0; k < kTaps; k += 2, ++j) acc += h[(size_t) k] * X[(size_t) ((pos - j + kHist) % kHist)];
                 up[ph] = 2 * acc;
             }
+            double upP[2] = { 0, 0 };   // the pre-shelved signal, upsampled the same way (CLASS A / MODEL B curve input)
+            if (caOn)
+                for (int ph = 0; ph < 2; ++ph)
+                {
+                    double acc = 0; const auto& XP = caPreH[(size_t) c];
+                    for (int k = ph, j = 0; k < kTaps; k += 2, ++j) acc += h[(size_t) k] * XP[(size_t) ((pos - j + kHist) % kHist)];
+                    upP[ph] = 2 * acc;
+                }
             // nonlinearity at 2x, then decimate
             auto& Z = zh[(size_t) c];
             if (mode == clean || (fading && prevMode == clean)) setClean (a);
             if (mode == tube || (fading && prevMode == tube)) setTube (a);
             for (int ph = 0; ph < 2; ++ph)
             {
-                Z[(size_t) zpos[(size_t) c]] = fading ? shT (prevMode, up[ph], c) * (1 - wNew) + shT (mode, up[ph], c) * wNew : shT (mode, up[ph], c);
+                auto in = [&] (int m) { return isCa (m) ? upP[ph] : up[ph]; };
+                Z[(size_t) zpos[(size_t) c]] = fading ? shT (prevMode, in (prevMode), c) * (1 - wNew) + shT (mode, in (mode), c) * wNew : shT (mode, in (mode), c);
                 zpos[(size_t) c] = (zpos[(size_t) c] + 1) % kTaps;
             }
             double y = 0;
@@ -268,9 +277,15 @@ public:
                 const double wt = (mode == tube ? wNew : 0.0) + (fading && prevMode == tube ? 1 - wNew : 0.0);
                 double e = y; for (int b = 0; b < 3; ++b) e = tubeEq[b].run (e, teq[(size_t) c][(size_t) b]); y += wt * tWet * (e - y);
             }
-            {   // CLASS A tone (low lift, 4 kHz dip, big air lift), weighted in/out like the tube tone
+            {   // CLASS A / MODEL B: undo the treble lift (exact inverse), then the unit's tone (low lift, 4 kHz dip, big air lift)
                 const double wc = (isCa (mode) ? wNew : 0.0) + (fading && isCa (prevMode) ? 1 - wNew : 0.0);
-                double e = y; for (int b = 0; b < 4; ++b) e = classAEq[(size_t) caSet][(size_t) b].run (e, caq[(size_t) c][(size_t) b]); y += wc * caWet * (e - y);
+                if (caOn)
+                {
+                    const double u = caShelf (y, caInv[(size_t) c], true);
+                    double e = u; for (int b = 0; b < 4; ++b) e = classAEq[(size_t) caSet][(size_t) b].run (e, caq[(size_t) c][(size_t) b]);
+                    y += wc * (u - y) + wc * caWet * (e - u);
+                    y *= 1 + wc * (caMake - 1);
+                }
             }
             const double dry = X[(size_t) ((pos - kLatency + kHist) % kHist)];   // same latency, no filtering
             eIn += dry * dry;
@@ -289,7 +304,7 @@ public:
         pin += (eIn - pin) * rate; pout += (eOut - pout) * rate;
         const bool wide = mode == clean || mode == tube || mode == classA || mode == modelB;   // CLEAN/TUBE swing more: +18 dB quiet to -18 dB loud at full drive
         const double lo = wide ? 1.0 / 16 : 0.25, hi = wide ? 16.0 : 4.0;
-        if (pin > 1e-7 && a > 0.001) comp += (std::clamp (std::sqrt (pin / (pout + 1e-12)), lo, hi) - comp) * rate * 4;
+        if (pin > 1e-7 && a > 0.001 && ! isCa (mode)) comp += (std::clamp (std::sqrt (pin / (pout + 1e-12)), lo, hi) - comp) * rate * 4;
         else comp += (1 - comp) * aLev;
         if (comp < lo || comp > hi) comp += (std::clamp (comp, lo, hi) - comp) * fadeStep * 2;   // a mode change glides into the new range (an instant clamp clicks)
         // at 0 the module is bit-transparent (plain delay); 10 ms crossfade when the knob leaves/returns to 0
@@ -366,64 +381,85 @@ private:
         tWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%, so fade it in over the first 20% of the knob
     }
     inline double tubeShape (double x) const { const double u = tG * x; return x + tWet * (tK * u / std::pow (1 + std::pow (std::abs (u), tP), 1 / tP) - x); }
-    // CLASS A: fitted to a reference class-A vocal strip ("Mod" mode) at six drive settings (v2: pre/post level stage, see kCaT..kCaC2;
-    // ~30 ms attack / 115-175 ms release as measured) feeds a biased soft clip y = K*(s(G*x + b) - s(b)), which gives the
-    // steady 2nd harmonic, then the unit's fixed tone. Parameters interpolated between the measured drive steps.
-    struct ClassARow { double gDb, b, kDb; };
-    // [0] CLASS A = A-Class Vocal "Mod", [1] MODEL B = A-Class Vocal "Rec"; same structure, separately fitted
-    static constexpr ClassARow kClassA[2][6] {
-      { { 11.2524, 0.10138, 3.0351 },         { 14.1608, 0.13923, -1.0774 },         { 17.8786, 0.14358, -6.4446 },         { 18.1582, 0.12318, -2.8596 },         { 19.8551, 0.10549, -5.4595 },         { 21.9364, 0.09071, -5.4879 } },
-      {
-        { 2.5716, 0.02068, 9.4040 },
-        { 3.0063, 0.02450, 9.2822 },
-        { 3.0865, 0.02204, 9.9773 },
-        { 4.3575, 0.01609, 9.1615 },
-        { 9.5198, 0.01859, 5.1109 },
-        { 13.8919, 0.02101, 1.8190 }
-      } };
-    // level stage: PRE part (how hard the curve is hit), POST part (output level only; CLASS A v2 fit), plus an envelope-normalised
-    // 2nd-harmonic term (CLASS A keeps its 2nd harmonic at quiet levels). MODEL B uses the single pre stage.
-    static constexpr double kCaT[2] = { -34.831790, -28.880454 }, kCaR[2] = { 2.7349, 5.7526 }, kCaP[2] = { 2.4169, 1.6171 };
-    static constexpr double kCaTo[2] = { -6.4936, 0.0 }, kCaRo[2] = { 4.2124, 1.0 }, kCaC2[2] = { 0.15609, 0.0 };
+    // CLASS A / MODEL B (v3): fitted in the time domain to a reference class-A vocal strip ("Mod" -> CLASS A, "Rec" -> MODEL B)
+    // at 11 drive steps (tones at 6 frequencies x 7 levels: fundamental level and 2nd / 3rd harmonics; two-tone IMD). Structure:
+    //   1st-order treble lift -> peak detector (fast attack, per-drive release) -> range-limited gain (threshold, ratio, max range),
+    //   smoothed with the measured attack / release -> soft clip y = (s(G g u + b) - s(b)) / (G s'(b)), unity small-signal gain
+    //   -> exact inverse of the lift -> the unit's tone EQ -> fixed make-up (unity at 1 kHz, -12 dBFS). No slow level match.
+    // The level stage's fast detector ripples the gain inside each cycle, which is where most of MODEL B's harmonics come from.
+    struct CaRow { double gDb, b, tDb, rangeDb, detRelMs, atkMs, relMs, makeDb; };
+    struct CaSet { double p, shelfHz, shelfDb, ratio, detAtkMs; CaRow rows[11]; };
+    static constexpr CaSet kCa[2] {
+      // Mod: p 1.6535, pre shelf 6687.9 Hz +7.705 dB, ratio 9.0604, detector attack 0.0200 ms
+      { 1.65348, 6687.91, 7.7049, 9.06038, 0.02000, {
+        {  -0.7741,  0.02857,  -24.064,  11.469,    0.500,   26.0,  115.0,   6.886 },
+        {  -0.7741,  0.02857,  -24.064,  11.469,    0.500,   27.0,  120.0,   6.872 },
+        {   1.1471,  0.02891,  -25.098,  11.877,    0.500,   28.0,  119.0,   7.357 },
+        {   3.0683,  0.02926,  -26.132,  12.284,    0.500,   44.0,  116.0,   7.802 },
+        {   5.6270,  0.02955,  -26.667,  13.030,    0.500,   43.0,  115.0,   8.261 },
+        {   7.1925,  0.02960,  -26.016,  14.129,    0.502,   33.0,  117.0,   8.397 },
+        {   8.4654,  0.02949,  -24.601,  17.985,    0.525,   30.0,  122.0,   8.517 },
+        {   9.8123,  0.03005,  -22.579,  25.863,    0.650,   32.0,  128.0,   8.220 },
+        {  12.0118,  0.03258,  -22.808,  33.950,    0.920,   29.0,  141.0,   8.923 },
+        {  13.7786,  0.03571,  -23.661,  36.975,    1.137,   14.0,  158.0,   9.741 },
+        {  15.5454,  0.03884,  -24.513,  40.000,    1.406,    1.0,  174.0,  10.557 } } },
+      // Rec: p 1.1092, pre shelf 9385.4 Hz +9.828 dB, ratio 2.2283, detector attack 0.5347 ms
+      { 1.10915, 9385.45, 9.8276, 2.22831, 0.53470, {
+        { -11.6738,  0.00671,  -42.197,  16.000,   74.079,   26.0,   48.0,   3.513 },
+        { -11.9983,  0.00620,  -28.042,  18.307,   87.654,   21.0,   55.0,   4.116 },
+        { -11.5186,  0.00601,  -25.421,  19.238,   81.555,   17.0,   62.0,   4.574 },
+        {  -8.1114,  0.00434,  -27.645,  18.364,   70.294,   14.0,   72.0,   5.443 },
+        {  -6.3233,  0.00436,  -30.405,  16.164,   55.668,   12.0,   86.0,   6.424 },
+        {  -5.6987, -0.00405,  -32.154,  13.681,   30.221,    7.0,   97.0,   7.481 },
+        {  -6.2915,  0.00462,  -32.470,  13.546,   10.230,    3.0,  107.0,   7.648 },
+        {  -8.1702,  0.00648,  -31.997,  13.112,    3.337,    1.0,  116.0,   7.253 },
+        {  -5.9162, -0.00761,  -31.894,  10.442,    1.701,    1.0,  128.0,   6.578 },
+        {  -3.8525,  0.00268,  -31.572,   8.252,    1.346,    1.0,  139.0,   5.967 },
+        {  -1.7889,  0.01297,  -31.250,   6.062,    1.066,    1.0,  147.0,   5.136 } } }
+    };
     void setClassA (double a, int set)
     {
         if (a == caA && set == caSet) return;
         caA = a; caSet = set;
-        const double d = std::clamp (a, 0.0, 1.0) * 5; const int i = std::min (4, (int) d); const double t = d - i;
-        const auto& L = kClassA[set][i]; const auto& R = kClassA[set][i + 1];
-        caG = std::pow (10.0, (L.gDb + (R.gDb - L.gDb) * t) / 20); caB = L.b + (R.b - L.b) * t; caK = std::pow (10.0, (L.kDb + (R.kDb - L.kDb) * t) / 20);
-        const double kFit = caK;
-        caS0 = sClip (caB);
-        // unity small-signal gain at every drive: the fitted make-up (kDb) swings ~4-8 dB with drive, which the slow level match
-        // only removes after ~1 s, so a fast drive move came out loud and crispy. Level match normalises anyway, so the settled sound is the same.
-        caK = 2e-4 / (caG * (sClip (caB + 1e-4) - sClip (caB - 1e-4)));
-        caC2 = kCaC2[set] * caK / kFit;   // keep the 2nd-harmonic term's fitted ratio to the curve after the normalisation
+        const auto& S = kCa[set];
+        const double d = std::clamp (a, 0.0, 1.0) * 10; const int i = std::min (9, (int) d); const double t = d - i;
+        const auto& L = S.rows[i]; const auto& R = S.rows[i + 1];
+        auto mix = [t] (double l, double r) { return l + (r - l) * t; };
+        caP = S.p; caG = std::pow (10.0, mix (L.gDb, R.gDb) / 20); caB = mix (L.b, R.b); caT = mix (L.tDb, R.tDb); caRange = mix (L.rangeDb, R.rangeDb);
+        caK = 2e-4 / (caG * (sClip (caB + 1e-4) - sClip (caB - 1e-4))); caS0 = sClip (caB);
+        caR1 = 1 - 1 / S.ratio;
+        caMake = std::pow (10.0, mix (L.makeDb, R.makeDb) / 20);
         caWet = std::min (1.0, a / 0.2);   // the reference already colours at 0%: fade in over the first 20%
-        const double ac = std::clamp (a, 0.0, 1.0);   // measured timing: Mod ~30 ms attack, 115-175 ms release; Rec 26 -> 1 ms attack, 48 -> 147 ms release
-        const double relS = set == 0 ? 0.115 + 0.06 * ac : 0.048 + 0.10 * ac, atkS = set == 0 ? 0.030 : std::max (0.001, 0.026 - 0.037 * ac);
-        caAtk = 1 - std::exp (-1.0 / (atkS / 2.2 * sr)); caRel = 1 - std::exp (-1.0 / (relS / 2.2 * sr));
+        auto co = [this] (double ms) { return 1 - std::exp (-1.0 / (std::max (ms, 0.005) * 1e-3 * sr)); };
+        caAtt = co (S.detAtkMs); caDetRel = co (mix (L.detRelMs, R.detRelMs));
+        caAtk = co (mix (L.atkMs, R.atkMs) / 2.2); caRel = co (mix (L.relMs, R.relMs) / 2.2);
+        const double g = std::pow (10.0, S.shelfDb / 20), w = std::tan (3.14159265358979323846 * S.shelfHz / sr), a0 = 1 + w;
+        caSb0 = (g + w) / a0; caSb1 = (w - g) / a0; caSa1 = (w - 1) / a0;   // lift: (b0 + b1 z^-1) / (1 + a1 z^-1)
     }
-    inline double sClip (double u) const { const double p = kCaP[caSet]; return u / std::pow (1 + std::pow (std::abs (u), p), 1 / p); }
-    inline void classALevel (double x, int c)   // peak detector -> static gain -> attack/release smoothing
+    inline double caShelf (double x, double& z, bool inverse) const   // 1st-order high shelf, or its exact inverse
+    {
+        const double b0 = inverse ? 1 / caSb0 : caSb0, b1 = inverse ? caSa1 / caSb0 : caSb1, a1 = inverse ? caSb1 / caSb0 : caSa1;
+        const double y = b0 * x + z; z = b1 * x - a1 * y; return y;
+    }
+    inline double sClip (double u) const { return u / std::pow (1 + std::pow (std::abs (u), caP), 1 / caP); }
+    inline void classALevel (double x, int c)   // peak detector -> range-limited static gain -> attack / release smoothing
     {
         auto& e = caEnv[(size_t) c]; const double r = std::abs (x);
-        e += (r > e ? caAtt : caRel) * (r - e);
-        const double T = std::pow (10.0, kCaT[caSet] / 20), want = e > T ? std::pow (T / e, 1 - 1 / kCaR[caSet]) : 1.0;
+        e += (r > e ? caAtt : caDetRel) * (r - e);
+        const double cdb = std::max (0.0, 20 * std::log10 (std::max (e, 1e-9)) - caT) * caR1;
+        const double want = std::pow (10.0, -caRange * (1 - std::exp (-cdb / std::max (caRange, 1e-3))) / 20);
         auto& g = caGain[(size_t) c]; g += (want < g ? caAtk : caRel) * (want - g);
-        const double To = std::pow (10.0, kCaTo[caSet] / 20), eo = e * want, wantO = eo > To ? std::pow (To / eo, 1 - 1 / kCaRo[caSet]) : 1.0;
-        auto& go = caGainO[(size_t) c]; go += (wantO < go ? caAtk : caRel) * (wantO - go);
-        caMs[(size_t) c] += (x * x - caMs[(size_t) c]) * caMsA;   // mean square: removes the 2nd-harmonic term's DC/envelope part
     }
-    // x arrives multiplied by the SAT trim (tr); the 2nd-harmonic term is scaled to match
-    inline double classAShape (double x, int c, double tr) const
+    // x arrives multiplied by the SAT trim (tr), so the trim drives the curve harder without changing level
+    inline double classAShape (double x, int c, double) const
     {
-        const size_t k = (size_t) c;
-        const double h2 = caC2 > 0 ? caC2 * caGain[k] * (x * x - caMs[k] * tr * tr) / std::max (caEnv[k] * tr, 1e-6) : 0.0;
-        return x + caWet * (caGainO[k] * (caK * (sClip (caG * caGain[k] * x + caB) - caS0) + h2) - x);
+        const double g = caGain[(size_t) c];
+        return x + caWet * (caK * (sClip (caG * g * x + caB) - caS0) - x);
     }
-    std::array<double, kMaxCh> caEnv {}, caGain {}, caGainO {}, caMs {};
-    double caC2 = 0, caMsA = 0.001;
-    double caA = -1, caG = 1, caB = 0, caK = 1, caS0 = 0, caWet = 0, caAtt = 0.04, caAtk = 0.002, caRel = 0.0002; int caSet = 0;
+    std::array<double, kMaxCh> caEnv {}, caGain {}, caPre {}, caInv {};
+    std::array<std::array<double, 32>, kMaxCh> caPreH {};   // 32 = kHist (declared below)
+    double caA = -1, caG = 1, caB = 0, caK = 1, caS0 = 0, caWet = 0, caP = 2, caT = -30, caRange = 10, caR1 = 0.5, caMake = 1;
+    double caAtt = 0.04, caDetRel = 0.001, caAtk = 0.002, caRel = 0.0002, caSb0 = 1, caSb1 = 0, caSa1 = 0; int caSet = 0;
 
     struct Peak
     {
