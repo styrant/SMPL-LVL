@@ -102,7 +102,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Select-String -Path plugin/CMakeLists.txt -Pattern 'project\(SMPL_VOX VERSION ([0-9.]+)\)').Matches[0].Groups[1].Value
-          $ver = "$ver-pre.${{ github.run_number }}"
+          if (-not "${{ github.ref }}".StartsWith("refs/tags/v")) { $ver = "$ver-pre.${{ github.run_number }}" }   # full releases keep the plain version
           "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
@@ -134,6 +134,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh release delete "$GITHUB_REF_NAME" -y || true   # re-running a tag replaces its release
           gh release create "$GITHUB_REF_NAME" installer/output/*.exe installer/output/*.zip             --verify-tag --latest --title "SMPL VOX $VERSION"             --notes "SMPL VOX $VERSION.
 
           **Install:** run \`SMPL-VOX-$VERSION-Windows-Setup.exe\`. It installs \`SMPL VOX.vst3\` to \`C:\Program Files\Common Files\VST3\`. Then rescan plugins in your DAW.
