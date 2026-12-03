@@ -175,7 +175,8 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 }, tuneHz { 0 }, tuneCents { 0 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 }, tuneHz { 0 }, tuneCents { 0 }, inPk { -120 }, outPk { -120 };
+        std::atomic<bool>  inClip { false }, outClip { false };   // set on a sample >= -0.01 dBFS; the UI clears them
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
         std::array<std::atomic<float>, kMaxBands> band {};
@@ -234,7 +235,7 @@ public:
         std::fill (std::begin (gs), std::end (gs), 0.0);
         std::fill (std::begin (gApplied), std::end (gApplied), 99.0);
         haveLong = false;
-        inMs = outMs = 0;
+        inMs = outMs = 0; inPk = outPk = 0; clipIn = clipOut = false;
         std::fill (stBuf.begin(), stBuf.end(), 0.0); stPos = 0; stW = 0;
     }
 
@@ -248,21 +249,25 @@ public:
 
         const double inG = std::pow (10.0, p.inGainDb / 20), outG = std::pow (10.0, p.outGainDb / 20);
         const double meterA = std::exp (-1.0 / (0.3 * sr));
+        const double pkRel = std::pow (10.0, -1.0 / sr);   // sample peak falls 20 dB/s
 
         if (p.bypass)
         {
             for (int s = 0; s < n; ++s)
             {
-                double m = 0, d[kMaxCh];
+                double m = 0, d[kMaxCh], a = 0;
                 delayDry (ch, numCh, s, d);
-                for (int c = 0; c < numCh; ++c) { const double v = d[c] * inG; m += v * v; ch[c][s] = (float) (v * outG); }
+                for (int c = 0; c < numCh; ++c) { const double v = d[c] * inG; m += v * v; a = std::max (a, std::abs (v)); ch[c][s] = (float) (v * outG); }
+                peakIn (a, pkRel); peakOut (a * outG, pkRel);
                 m /= numCh;
                 inMs = meterA * inMs + (1 - meterA) * m;
                 outMs = meterA * outMs + (1 - meterA) * m * outG * outG;
             }
             publish (false);
+            wasBypassed = true;
             return;
         }
+        if (wasBypassed) { wasBypassed = false; tuner.reset(); }   // TUNE was not running: drop its stale buffer
 
         if (! validOrder (p.order)) return;
         if (! orderInit) { order = p.order; orderInit = true; curLat = latencyFor (order); }
@@ -295,8 +300,9 @@ public:
                 else fade = std::min (1.0, fade + fadeStep);
 
                 double x[kMaxCh], dry[kMaxCh];
-                double mIn = 0;
-                for (int c = 0; c < numCh; ++c) { x[c] = ch[c][s] * inG; mIn += x[c] * x[c]; }
+                double mIn = 0, aIn = 0;
+                for (int c = 0; c < numCh; ++c) { x[c] = ch[c][s] * inG; mIn += x[c] * x[c]; aIn = std::max (aIn, std::abs (x[c])); }
+                peakIn (aIn, pkRel);
                 delayDry (ch, numCh, s, dry);   // dry path aligned with the processed (latency-delayed) path
                 inMs = meterA * inMs + (1 - meterA) * (mIn / numCh);
 
@@ -362,15 +368,16 @@ public:
                 mb = p.matchedBypass ? std::min (1.0, mb + mbStep) : std::max (0.0, mb - mbStep);
                 const double mg = std::pow (10.0, matchDb / 20);
 
-                double mOut = 0;
+                double mOut = 0, aOut = 0;
                 for (int c = 0; c < numCh; ++c)
                 {
                     double v = mb > 0 ? x[c] * (1 - mb) + dry[c] * mg * mb : x[c];
                     if (p.delta > 0) v = dk[c] * outG * fade;
-                    mOut += v * v;
+                    mOut += v * v; aOut = std::max (aOut, std::abs (v));
                     ch[c][s] = (float) v;
                 }
                 outMs = meterA * outMs + (1 - meterA) * (mOut / numCh);
+                peakOut (aOut, pkRel);
             }
 
             if (shOn) updateShaper (p, len);
@@ -563,7 +570,10 @@ private:
             x[c] = y;
         }
     }
-    double inMs = 0, outMs = 0;
+    double inMs = 0, outMs = 0, inPk = 0, outPk = 0;
+    bool clipIn = false, clipOut = false, wasBypassed = false;
+    inline void peakIn (double a, double rel)  { inPk = std::max (a, inPk * rel);  if (a >= 0.999) clipIn = true; }
+    inline void peakOut (double a, double rel) { outPk = std::max (a, outPk * rel); if (a >= 0.999) clipOut = true; }
 
     // low cut: 24 dB/oct (two 2nd-order sections) per channel
     Biquad lc[kMaxCh][2];
@@ -722,6 +732,7 @@ private:
             else if (b == kSat) satSt[i].clear();
             else if (b == kDeEss) deessI[i].reset();
             else if (b == kEq) { eq3I[i].reset(); for (auto& f : eqCut[i].f) f.reset(); }
+            else if (b == kTune) tuner.reset();   // its buffer still holds audio from when it left
         }
     }
 
@@ -836,6 +847,9 @@ private:
         tele.deessGr = (float) deessI[0].reductionDb(); tele.deessGr2 = (float) deessI[1].reductionDb();
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
+        tele.inPk = (float) (20 * std::log10 (inPk + 1e-9)); tele.outPk = (float) (20 * std::log10 (outPk + 1e-9));
+        if (clipIn) { tele.inClip = true; clipIn = false; }
+        if (clipOut) { tele.outClip = true; clipOut = false; }
         tele.detDb = (float) lastL;
         tele.gainDb = (float) g;
         tele.gated = gateClosed;

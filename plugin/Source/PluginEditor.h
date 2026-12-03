@@ -106,6 +106,7 @@ private:
     std::unique_ptr<ui::PlusBtn> insBtn;
     std::unique_ptr<ui::Picker> picker;
     int insertPos = -1;
+    bool dragOut = false;
     std::vector<int> sepX;
     struct Geo { float w, x0; bool full; };
     Geo geo() const;

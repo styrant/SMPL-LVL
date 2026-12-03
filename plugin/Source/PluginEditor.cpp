@@ -279,7 +279,8 @@ public:
         setMouseCursor (MouseCursor::UpDownResizeCursor);
     }
 
-    float levelDb = -120, targetDb = -18;
+    float levelDb = -120, targetDb = -18, peakDb = -120;
+    bool clipNow = false;   // a sample reached full scale since the last frame
     static constexpr float kTop = 10, kWellH = 128, kBarH = 124;
     static float yOf (float db) { return jlimit (0.0f, 1.0f, -db / 54.0f) * kBarH; }
 
@@ -300,14 +301,18 @@ public:
             gr.addColour (0.55, th().ok); gr.addColour (0.80, Colour (0xffd6c94a)); gr.addColour (0.90, Colour (0xfff0b030));
             g.setGradientFill (gr); g.fillPath (clip);
         }
-        // peak hold
-        peak = levelDb > peak ? levelDb : peak - 0.25f;
+        // sample-peak hold: 1 s, then falls 15 dB/s
+        const double now = Time::getMillisecondCounterHiRes();
+        if (peakDb >= peak) { peak = peakDb; peakT = now; }
+        else if (now - peakT > 1000) peak = jmax (peakDb, peak - (float) (15.0 * (now - lastT) / 1000.0));
+        lastT = now;
         if (peak > -54) { g.setColour (th().ink); g.fillRoundedRectangle (bar.getX(), bar.getBottom() - (kBarH - yOf (peak)) - 1, bar.getWidth(), 2, 1); }
-        // clip light
-        if (levelDb > -0.1f) clipT = 90;
+        // clip light: 3 s after a full-scale sample (click it to clear)
+        if (clipNow) { clipUntil = now + 3000; clipNow = false; }
+        const bool lit = now < clipUntil;
         const Rectangle<float> cl (wx + 3, kTop - 9, 6, 5);
-        if (clipT > 0) { --clipT; g.setColour (Colour (0xffe5534b).withAlpha (0.4f)); g.fillRoundedRectangle (cl.expanded (2), 3); }
-        g.setColour (clipT > 0 ? Colour (0xffe5534b) : th().ledOff); g.fillRoundedRectangle (cl, 2);
+        if (lit) { g.setColour (Colour (0xffe5534b).withAlpha (0.4f)); g.fillRoundedRectangle (cl.expanded (2), 3); }
+        g.setColour (lit ? Colour (0xffe5534b) : th().ledOff); g.fillRoundedRectangle (cl, 2);
 
         // dB scale on the inner side
         g.setFont (uiFont (7.5f));
@@ -338,14 +343,19 @@ public:
 
     void mouseEnter (const MouseEvent&) override { hover = true; repaint(); }
     void mouseExit (const MouseEvent&) override { hover = false; repaint(); }
-    void mouseDown (const MouseEvent& e) override { att.beginGesture(); y0 = e.position.y; v0 = gainDb; }
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.position.y < kTop) { clipUntil = 0; peak = -90; repaint(); return; }   // clip light: reset
+        att.beginGesture(); y0 = e.position.y; v0 = gainDb; dragging = true;
+    }
     void mouseDrag (const MouseEvent& e) override
     {
+        if (! dragging) return;
         float v = v0 + (y0 - e.position.y) * (e.mods.isShiftDown() ? 0.05f : 0.2f);
         if (std::abs (v) < 0.3f) v = 0;   // small snap at 0 dB
         att.setValueAsPartOfGesture (jlimit (-24.0f, 24.0f, std::round (v * 10) / 10));
     }
-    void mouseUp (const MouseEvent&) override { att.endGesture(); }
+    void mouseUp (const MouseEvent&) override { if (dragging) att.endGesture(); dragging = false; }
     void mouseDoubleClick (const MouseEvent&) override { att.setValueAsCompleteGesture (0.0f); }
     void mouseWheelMove (const MouseEvent&, const MouseWheelDetails& w) override
     {
@@ -355,10 +365,10 @@ public:
 private:
     RangedAudioParameter& param;
     String label;
-    bool right;
+    bool right, dragging = false;
     ParameterAttachment att;
     float gainDb = 0, y0 = 0, v0 = 0, peak = -90;
-    int clipT = 0;
+    double peakT = 0, lastT = 0, clipUntil = 0;
     bool hover = false;
 };
 
@@ -639,27 +649,51 @@ private:
 class AdvancedPanel final : public Component, Themed
 {
 public:
-    // One column per module: LEVEL | SHAPE (two columns) | EQ | COMP + SAT
+    // One column per module: LEVEL | SHAPE (two columns) | EQ | COMP + SAT. EQ / COMP / SAT switch between
+    // their first and second instance with 1 | 2 (shown while a second instance is in the chain).
     AdvancedPanel (SmplLvlEditor& e, AudioProcessorValueTreeState& s)
         : Themed (e),
           target (e, *s.getParameter (ids::target), "Target"),
           speed (e, *s.getParameter (ids::shapeSpeed), "Speed"),
           range (e, *s.getParameter (ids::shapeBoost), "Boost"),
           cut (e, *s.getParameter (ids::shapeCut), "Cut"),
-          mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" }),
-          autoG (e, *s.getParameter (ids::compAuto), StringArray { "OFF", "ON" }),
           lo (e, *s.getParameter (ids::shapeLo), "From"),
           hi (e, *s.getParameter (ids::shapeHi), "To"),
-          eqLoF (e, *s.getParameter (ids::eqLoHz), "Low freq"),
-          eqMidF (e, *s.getParameter (ids::eqMidHz), "Mid freq"),
-          eqHiF (e, *s.getParameter (ids::eqHiHz), "High freq"),
-          satRange (e, *s.getParameter (ids::satLo), *s.getParameter (ids::satHi), "Range")
+          mode (e, *s.getParameter (ids::shapeDynamic), StringArray { "STATIC", "DYNAMIC" }),
+          tabs (e)
     {
-        for (Component* c : std::initializer_list<Component*> { &target, &speed, &range, &cut, &mode, &autoG, &lo, &hi, &eqLoF, &eqMidF, &eqHiF, &satRange })
+        for (Component* c : std::initializer_list<Component*> { &target, &speed, &range, &cut, &mode, &lo, &hi })
             addAndMakeVisible (c);
+        for (int i = 0; i < 2; ++i)
+        {
+            auto P = [&s, i] (const char* id) -> RangedAudioParameter& { return *s.getParameter (i ? String (id) + "2" : String (id)); };
+            autoG[i] = std::make_unique<SegButtons> (e, P (ids::compAuto), StringArray { "OFF", "ON" });
+            eqLoF[i] = std::make_unique<HSlider> (e, P (ids::eqLoHz), "Low freq");
+            eqMidF[i] = std::make_unique<HSlider> (e, P (ids::eqMidHz), "Mid freq");
+            eqHiF[i] = std::make_unique<HSlider> (e, P (ids::eqHiHz), "High freq");
+            satRange[i] = std::make_unique<RangeSlider> (e, P (ids::satLo), P (ids::satHi), "Range");
+            for (Component* c : inst (i)) addChildComponent (c);
+        }
+        addChildComponent (tabs);
+        tabs.onChange = [this] (int i) { setInst (i); };
+        setInst (0);
     }
 
     float gainDb = 0, inputDb = -120;
+
+    void setHasSecond (bool h)
+    {
+        if (h == hasSecond) return;
+        hasSecond = h; tabs.setVisible (h);
+        if (! h) setInst (0);
+        repaint();
+    }
+    void setInst (int i)
+    {
+        sel = i; tabs.sel = i; tabs.repaint();
+        for (int k = 0; k < 2; ++k) for (Component* c : inst (k)) c->setVisible (k == i);
+        repaint();
+    }
 
     void paint (Graphics& g) override
     {
@@ -674,8 +708,9 @@ public:
             const auto c = cell (col, 0).withRight (cell (col + span - 1, 0).getRight());
             Knob::drawSpaced (g, t, (float) c.getX(), (float) getLocalBounds().reduced (14, 12).getY(), 14);
         };
-        head ("LEVEL", 0); head ("SHAPE", 1, 2); head ("EQ", 3); head ("COMP", 4);
-        Knob::drawSpaced (g, "SAT", (float) cell (4, 2).getX(), (float) cell (4, 2).getY() - 22, 14);
+        const String n2 = sel == 1 ? " 2" : "";
+        head ("LEVEL", 0); head ("SHAPE", 1, 2); head ("EQ" + n2, 3); head ("COMP" + n2, 4);
+        Knob::drawSpaced (g, "SAT" + n2, (float) cell (4, 2).getX(), (float) cell (4, 2).getY() - 22, 14);
         g.setColour (th().edge);
         for (int c : { 1, 3, 4 }) g.fillRect ((float) cell (c, 0).getX() - kGap / 2.0f, (float) cell (c, 0).getY(), 1.0f, (float) (cell (c, 2).getBottom() - cell (c, 0).getY()));
 
@@ -700,9 +735,13 @@ public:
         speed.setBounds (cell (2, 0));
         range.setBounds (cell (1, 1)); cut.setBounds (cell (2, 1));
         lo.setBounds (cell (1, 2)); hi.setBounds (cell (2, 2));
-        eqLoF.setBounds (cell (3, 0)); eqMidF.setBounds (cell (3, 1)); eqHiF.setBounds (cell (3, 2));
-        autoG.setBounds (cell (4, 0).withTrimmedTop (19).withHeight (20));
-        satRange.setBounds (cell (4, 2));
+        for (int i = 0; i < 2; ++i)
+        {
+            eqLoF[i]->setBounds (cell (3, 0)); eqMidF[i]->setBounds (cell (3, 1)); eqHiF[i]->setBounds (cell (3, 2));
+            autoG[i]->setBounds (cell (4, 0).withTrimmedTop (19).withHeight (20));
+            satRange[i]->setBounds (cell (4, 2));
+        }
+        tabs.setBounds (getWidth() - 14 - 52, 9, 52, 18);
     }
 
 private:
@@ -713,12 +752,36 @@ private:
         const int w = (r.getWidth() - 4 * kGap) / 5;
         return Rectangle<int> (r.getX() + col * (w + kGap), r.getY() + kHead + row * kRowH, w, 38);
     }
+    std::vector<Component*> inst (int i) { return { autoG[i].get(), eqLoF[i].get(), eqMidF[i].get(), eqHiF[i].get(), satRange[i].get() }; }
 
-    HSlider target, speed, range, cut, lo, hi, eqLoF, eqMidF, eqHiF;
-    RangeSlider satRange;
-    SegButtons mode, autoG;   // autoG: COMP auto gain, on by default; here so it can be bypassed
+    struct InstTabs final : Component, Themed
+    {
+        explicit InstTabs (SmplLvlEditor& e) : Themed (e) { setMouseCursor (MouseCursor::PointingHandCursor); }
+        int sel = 0; std::function<void (int)> onChange;
+        void paint (Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (th().well); g.fillRoundedRectangle (r, 6);
+            const float w = r.getWidth() / 2;
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto c = Rectangle<float> (r.getX() + i * w, r.getY(), w, r.getHeight()).reduced (2);
+                if (i == sel) { g.setColour (th().acc); g.fillRoundedRectangle (c, 4); }
+                g.setColour (i == sel ? th().onAcc : th().dim); g.setFont (uiFont (10.0f, true));
+                g.drawText (String (i + 1), c, Justification::centred);
+            }
+        }
+        void mouseDown (const MouseEvent& e) override { const int i = e.position.x < getWidth() / 2.0f ? 0 : 1; if (onChange) onChange (i); }
+    };
+
+    HSlider target, speed, range, cut, lo, hi;
+    SegButtons mode;
+    std::unique_ptr<SegButtons> autoG[2];   // COMP auto gain, on by default; here so it can be bypassed
+    std::unique_ptr<HSlider> eqLoF[2], eqMidF[2], eqHiF[2];
+    std::unique_ptr<RangeSlider> satRange[2];
+    InstTabs tabs;
+    int sel = 0; bool hasSecond = false;
 };
-
 
 // ---------------------------------------------------------------- single on/off button (AUTO / MANUAL)
 class ToggleBtn final : public Component, Themed
@@ -838,11 +901,14 @@ public:
         setMouseCursor (MouseCursor::UpDownResizeCursor);
     }
     std::function<bool()> ledOn;
+    std::vector<float> detents;   // sticky notches (normalised), drawn as ticks beside the track
 
     void paint (Graphics& g) override
     {
         const float n = param.convertTo0to1 (db);
         const auto tr = track();
+        g.setColour (th().edge.brighter (0.3f));
+        for (float d : detents) g.fillRect (tr.getX() - 7, tr.getBottom() - tr.getHeight() * d - 0.5f, 4.0f, 1.0f);
         g.setColour (th().ink);
         g.setFont (uiFont (12.0f, true));
         g.drawText (fmt ? fmt (db) : (db <= -79.5f ? String ("OFF") : String (roundToInt (db)) + " dB"), Rectangle<float> (0, tr.getY() - 18, (float) getWidth(), 15), Justification::centred);
@@ -866,7 +932,8 @@ public:
     void mouseDown (const MouseEvent& e) override { att.beginGesture(); y0 = e.position.y; n0 = param.convertTo0to1 (db); }
     void mouseDrag (const MouseEvent& e) override
     {
-        const float n = n0 + (y0 - e.position.y) / (track().getHeight() * (e.mods.isShiftDown() ? 4.0f : 1.0f));
+        float n = n0 + (y0 - e.position.y) / (track().getHeight() * (e.mods.isShiftDown() ? 4.0f : 1.0f));
+        if (! e.mods.isShiftDown()) for (float d : detents) if (std::abs (n - d) < 0.025f) { n = d; break; }
         att.setValueAsPartOfGesture (param.convertFrom0to1 (jlimit (0.0f, 1.0f, n)));
     }
     void mouseUp (const MouseEvent&) override { att.endGesture(); }
@@ -889,7 +956,7 @@ class Slot final : public Component, Themed
 public:
     explicit Slot (SmplLvlEditor& e) : Themed (e) {}
     std::function<void()> onDragStart, onDragEnd, onRemove;
-    std::function<void (float xInParent)> onDrag;
+    std::function<void (float xInParent, float yInParent)> onDrag;
     std::function<void (Rectangle<int>)> layout;   // with a body: body coordinates (control centre at y 54); else slot coordinates
     std::function<bool()> ledOn;
     Rectangle<float> ledRect;                       // body coordinates when there is a body
@@ -980,7 +1047,7 @@ public:
     }
     void mouseDrag (const MouseEvent& e) override
     {
-        if (dragging && onDrag) onDrag (e.getEventRelativeTo (getParentComponent()).position.x);
+        if (dragging && onDrag) { const auto p = e.getEventRelativeTo (getParentComponent()).position; onDrag (p.x, p.y); }
     }
     void mouseUp (const MouseEvent&) override
     {
@@ -1235,7 +1302,7 @@ public:
         g.setColour (th().edge); g.fillRoundedRectangle (tr, 2);
         if (! uni) { g.setColour (th().dim); g.fillRect (tr.getCentreX() - 6, mid - 0.5f, 12.0f, 1.0f); }
         g.setColour (th().acc); g.fillRect (tr.getX(), jmin (cy, mid), tr.getWidth(), std::abs (cy - mid));
-        auto cap = Rectangle<float> (tr.getCentreX() - 9, cy - 5, 18, 10);
+        auto cap = Rectangle<float> (tr.getCentreX() - capW / 2, cy - 5, capW, 10);
         g.setGradientFill (ColourGradient (th().knobA, 0, cap.getY(), th().knobB, 0, cap.getBottom(), false));
         g.fillRoundedRectangle (cap, 3); g.setColour (th().edge); g.drawRoundedRectangle (cap, 3, 1);
         g.setColour (th().dim); g.setFont (uiFont (7.0f));
@@ -1256,6 +1323,8 @@ public:
 private:
     Rectangle<float> track() const { return { getWidth() / 2.0f - 2, getHeight() / 2.0f - 28, 4, 56 }; }
     RangedAudioParameter& param; String label; bool uni; ParameterAttachment att; float db = 0, y0 = 0, n0 = 0;
+public:
+    float capW = 18;
 };
 
 // ---------------------------------------------------------------- small text readout (LEVEL gain, EQ bands)
@@ -1755,11 +1824,7 @@ public:
         Knob::drawSpaced (g, name, 26.0f, cy - 7, 14);
         const auto b = bar();
         g.setColour (th().edge); g.fillRoundedRectangle (b, 2);
-        if (! live)
-        {
-            g.setFont (uiFont (10.0f)); g.drawText ("soon", Rectangle<float> (b.getRight() + 4, cy - 7, r.getRight() - b.getRight() - 10, 14), Justification::centredRight);
-            return;
-        }
+        if (! live) return;
         const float n = param->convertTo0to1 (val), x = b.getX() + b.getWidth() * n;
         g.setColour (on ? th().acc : th().ledOff); g.fillRoundedRectangle (b.withRight (x), 2);
         g.setColour (on ? th().ink : th().dim); g.fillRoundedRectangle (x - 3, cy - 7, 6, 14, 2);
@@ -1818,7 +1883,11 @@ public:
     void mouseUp (const MouseEvent&) override { att.endGesture(); }
     void mouseDoubleClick (const MouseEvent&) override { att.setValueAsCompleteGesture (param.convertFrom0to1 (param.getDefaultValue())); }
     void mouseWheelMove (const MouseEvent&, const MouseWheelDetails& w) override
-    { att.setValueAsCompleteGesture (param.convertFrom0to1 (jlimit (0.0f, 1.0f, param.convertTo0to1 (val) + (w.deltaY > 0 ? 0.02f : -0.02f)))); }
+    {
+        const int steps = param.getNumSteps();
+        const float st = steps > 1 && steps <= 64 ? 1.0f / (float) (steps - 1) : 0.02f;   // a choice moves one item per notch
+        att.setValueAsCompleteGesture (param.convertFrom0to1 (jlimit (0.0f, 1.0f, param.convertTo0to1 (val) + (w.deltaY > 0 ? st : -st))));
+    }
 private:
     RangedAudioParameter& param; String label; Fmt fmt; ParameterAttachment att; float val = 0, y0 = 0, n0 = 0;
 };
@@ -1840,7 +1909,7 @@ public:
         g.setColour (h ? th().acc : th().dim); g.setFont (uiFont (24.0f));
         g.drawText ("+", getLocalBounds(), Justification::centred);
     }
-    void mouseDown (const MouseEvent&) override { if (onClick) onClick(); }
+    void mouseUp (const MouseEvent& e) override { if (onClick && getLocalBounds().contains (e.getPosition())) onClick(); }
 };
 
 // ---------------------------------------------------------------- "+" on a divider (insert between modules)
@@ -1857,7 +1926,7 @@ public:
         g.setColour (th().onAcc); const auto c = r.getCentre();
         g.fillRect (c.x - 4, c.y - 0.75f, 8.0f, 1.5f); g.fillRect (c.x - 0.75f, c.y - 4, 1.5f, 8.0f);
     }
-    void mouseDown (const MouseEvent&) override { if (onClick) onClick(); }
+    void mouseUp (const MouseEvent& e) override { if (onClick && getLocalBounds().contains (e.getPosition())) onClick(); }
 };
 
 // ---------------------------------------------------------------- module picker: narrow list hanging above the "+"
@@ -1877,7 +1946,6 @@ public:
         const int h = (int) items.size() * kRowH + 8, pw = getParentWidth();
         setBounds (jlimit (12, pw - 12 - kW, anchor.getCentreX() - kW / 2), jmax (12, anchor.getY() - h - 4), kW, h);
         setVisible (true); toFront (false);
-        shownAt = Time::getMillisecondCounter();
         Desktop::getInstance().addGlobalMouseListener (&outside);
     }
     void hide() { setVisible (false); Desktop::getInstance().removeGlobalMouseListener (&outside); }
@@ -1914,13 +1982,11 @@ private:
         explicit Outside (Picker& p) : owner (p) {}
         void mouseDown (const MouseEvent& e) override
         {
-            if (Time::getMillisecondCounter() - owner.shownAt < 150) return;   // the click that opened it
             if (e.eventComponent != &owner && ! owner.isParentOf (e.eventComponent) && owner.isVisible()) owner.hide();
         }
         Picker& owner;
     } outside { *this };
     std::vector<Item> items; int hoverI = -1;
-    uint32 shownAt = 0;
 };
 
 } // namespace ui
@@ -2000,8 +2066,18 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         sl.addAndMakeVisible (*m.body);
         sl.body = m.body.get();
         sl.onDragStart = [this, id] { dragId = id; };
-        sl.onDrag = [this, id] (float x) { dragSlot (id, x); };
-        sl.onDragEnd = [this] { dragId = -1; layoutSlots (true); content.repaint(); };
+        sl.onDrag = [this, id] (float x, float y)
+        {
+            dragSlot (id, x);
+            dragOut = y < kSlotY - 30 || y > kSlotY + kSlotH + 30;
+            mods[(size_t) id].slot->setAlpha (dragOut ? 0.35f : 1.0f);
+        };
+        sl.onDragEnd = [this, id]
+        {
+            dragId = -1; mods[(size_t) id].slot->setAlpha (1.0f);
+            if (dragOut) { dragOut = false; proc.removeModule (id); syncOrder(); return; }
+            layoutSlots (true); content.repaint();
+        };
         sl.onRemove = [this, id] { picker->hide(); proc.removeModule (id); syncOrder(); };
         auto own = [&m] (auto p) { auto* r = p.get(); m.own.push_back (std::move (p)); return r; };
         auto inBody = [&m, own] (auto p) { auto* c = own (std::move (p)); m.body->addAndMakeVisible (*c); return c; };
@@ -2027,6 +2103,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
             {
                 auto* f = inBody (std::make_unique<ui::GateFader> (*this, prm (ids::lowCut),
                                   [] (float v) { const float hz = SmplLvlProcessor::lowCutHzFromNorm (v); return hz <= 0 ? String ("OFF") : String (roundToInt (hz)) + " Hz"; }, 0.0f));
+                for (float hz : { 40.0f, 60.0f, 80.0f, 100.0f, 120.0f }) f->detents.push_back (SmplLvlProcessor::lowCutNormFromHz (hz));
                 sl.layout = [f] (Rectangle<int> r) { f->setBounds (r.getX(), 10, r.getWidth(), 88); };
                 break;
             }
@@ -2133,7 +2210,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                     const int xs[] = { cx - 41, cx - 20, cx, cx + 20, cx + 41 };
                     ui::BiSlider* f[] = { cutS, lo, mi, hi, air };
                     rd->colX.clear();
-                    for (int i = 0; i < 5; ++i) { f[i]->setBounds (xs[i] - 10, 10, 20, 88); rd->colX.push_back ((float) xs[i]); }
+                    for (int i = 0; i < 5; ++i) { f[i]->capW = 15; f[i]->setBounds (xs[i] - 10, 10, 20, 88); rd->colX.push_back ((float) xs[i]); }
                     rd->setBounds (0, 11, r.getWidth(), 12);
                     as->setBounds (xs[4] - 14, 87, 30, 12);
                 };
@@ -2166,8 +2243,9 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                     const float hz = proc.engine.tele.tuneHz.load();
                     if (hz <= 0) return String (CharPointer_UTF8 ("\xe2\x80\x93"));
                     const double mi = 69 + 12 * std::log2 (hz / 440.0); const int nn = (int) std::lround (mi);
-                    const int c = (int) std::lround ((mi - nn) * 100);
-                    return String (keys[(nn % 12 + 12) % 12]) + String (nn / 12 - 1) + "  " + (c > 0 ? "+" : "") + String (c);
+                    const int c = (int) std::lround ((mi - nn) * 100), co = (int) std::lround ((mi - nn) * 100 + proc.engine.tele.tuneCents.load());
+                    auto sg = [] (int v) { return (v > 0 ? "+" : "") + String (v); };
+                    return String (keys[(nn % 12 + 12) % 12]) + String (nn / 12 - 1) + " " + sg (c) + String (CharPointer_UTF8 (" \xe2\x86\x92 ")) + sg (co);
                 };
                 mode (ids::tuneScale, { "Chromatic", "Major", "Minor" });
                 sl.layout = [k, ky, hm, rd] (Rectangle<int> r)
@@ -2213,12 +2291,6 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
         stereoPower->rad = 8;
         st.style = style;
         st.layout = [this] (Rectangle<int> r) { stereoF->setBounds (r.getCentreX() - 20, 46, 40, 88); };
-    }
-    for (int k = 1; k < kNumFx; ++k)
-    {
-        auto* soon = mkLabel ("coming soon", true);
-        fxSlots[(size_t) k]->addAndMakeVisible (*soon);
-        fxSlots[(size_t) k]->layout = [soon] (Rectangle<int> r) { soon->setBounds (r.withY (76).withHeight (20)); };
     }
     for (int k = 0; k < kNumFx; ++k)
         fxSends[(size_t) k] = std::make_unique<ui::FxSend> (*this, fxTitles[k], k == 0 ? s.getParameter (ids::stereo) : nullptr, k == 0 ? s.getParameter (ids::stereoOn) : nullptr);
@@ -2549,8 +2621,9 @@ void SmplLvlEditor::timerCallback()
     spectrum->analyse();
 
     // ---- meters and readouts
-    inMeter->levelDb = t.inDb; inMeter->targetDb = P (ids::target);
-    outMeter->levelDb = t.outDb; outMeter->targetDb = P (ids::target);
+    inMeter->levelDb = t.inDb; inMeter->targetDb = P (ids::target); inMeter->peakDb = t.inPk; if (t.inClip.exchange (false)) inMeter->clipNow = true;
+    outMeter->levelDb = t.outDb; outMeter->targetDb = P (ids::target); outMeter->peakDb = t.outPk; if (t.outClip.exchange (false)) outMeter->clipNow = true;
+    advanced->setHasSecond (order.has (smpl::kComp2) || order.has (smpl::kEq2) || order.has (smpl::kSat2));
     advanced->gainDb = t.gainDb; advanced->inputDb = t.detDb;
     inMeter->repaint(); outMeter->repaint();
     for (int id : order)

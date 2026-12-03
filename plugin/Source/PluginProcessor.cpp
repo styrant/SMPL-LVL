@@ -295,7 +295,7 @@ int SmplLvlProcessor::addModule (int base, int pos)
     if (o.has (base)) { id = smpl::secondOf (base); if (id < 0 || o.has (id)) return -1; }
     if (o.n >= smpl::kNumModules) return -1;
     for (auto& pid : moduleParams (id))
-        if (auto* q = apvts.getParameter (pid)) q->setValueNotifyingHost (q->getDefaultValue());
+        if (auto* q = apvts.getParameter (pid)) { q->beginChangeGesture(); q->setValueNotifyingHost (q->getDefaultValue()); q->endChangeGesture(); }
     smpl::Order n;
     pos = pos < 0 || pos > o.n ? o.n : pos;
     for (int k = 0; k <= o.n; ++k) { if (k == pos) n.push (id); if (k < o.n) n.push (o[(size_t) k]); }
@@ -311,20 +311,21 @@ void SmplLvlProcessor::removeModule (int id)
     const int second = smpl::secondOf (id);
     auto* delta = apvts.getParameter (ids::delta);
     const int dsel = (int) raw.delta->load();
+    auto setDelta = [delta] (int v) { delta->beginChangeGesture(); delta->setValueNotifyingHost (delta->convertTo0to1 ((float) v)); delta->endChangeGesture(); };
     smpl::Order n;
     if (second >= 0 && o.has (second))
     {
         const auto from = moduleParams (second), to = moduleParams (id);
         for (int k = 0; k < to.size(); ++k)
-            if (auto* a = apvts.getParameter (to[k])) if (auto* b = apvts.getParameter (from[k])) a->setValueNotifyingHost (b->getValue());
+            if (auto* a = apvts.getParameter (to[k])) if (auto* b = apvts.getParameter (from[k])) { a->beginChangeGesture(); a->setValueNotifyingHost (b->getValue()); a->endChangeGesture(); }
         for (int m : o) if (m != id) n.push (m == second ? id : m);
-        if (dsel == 2 + second) delta->setValueNotifyingHost (delta->convertTo0to1 ((float) (2 + id)));
-        else if (dsel == 2 + id) delta->setValueNotifyingHost (0);
+        if (dsel == 2 + second) setDelta (2 + id);
+        else if (dsel == 2 + id) setDelta (0);
     }
     else
     {
         for (int m : o) if (m != id) n.push (m);
-        if (dsel == 2 + id) delta->setValueNotifyingHost (0);
+        if (dsel == 2 + id) setDelta (0);
     }
     setOrder (n);
 }

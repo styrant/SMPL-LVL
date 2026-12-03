@@ -111,6 +111,9 @@ int main (int argc, char** argv)
         ed->resized();
         feed (100);
         snap (juce::String (argv[2]) + "_cog.png");
+        proc.addModule (smpl::kEq);   // a second EQ: the panel shows 1 | 2
+        feed (400);
+        snap (juce::String (argv[2]) + "_cog2.png");
     }
     std::printf ("latency %d samples\n", proc.getLatencySamples());
     return 0;

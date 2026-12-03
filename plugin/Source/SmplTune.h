@@ -4,7 +4,7 @@
 //              parabolic interpolation; voiced when the YIN dip is below 0.2 and the level is above -55 dB
 //   target:    nearest note of the chosen key / scale, with hysteresis so a held note doesn't flip
 //   speed:     glide of the correction from ~400 ms (0) to instant (100)
-//   humanize:  lets small, slow deviations (within 30 cents) through in proportion
+//   humanize:  lets small deviations through in proportion (fully up to 20 cents, fading out by 40)
 //   shifter:   TD-PSOLA. Analysis marks one period apart, snapped to waveform peaks; grains (Hann, two
 //              periods long) are laid down at synthesis marks spaced period / ratio, so formants stay put.
 //              Unvoiced audio (breaths, sibilants) is the untouched input, crossfaded in over 10 ms.
@@ -14,11 +14,36 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <deque>
 #include <vector>
 
 namespace smpl
 {
+
+// fixed-capacity FIFO (no allocation on the audio thread); indices are absolute, oldest entries drop when full
+template <typename T, int Cap>
+struct Ring
+{
+    std::array<T, Cap> a {};
+    long long head = 0, tail = 0;
+    bool empty() const { return head == tail; }
+    long long size() const { return tail - head; }
+    void clear() { head = tail = 0; }
+    void push_back (const T& v) { if (tail - head == Cap) ++head; a[(size_t) (tail % Cap)] = v; ++tail; }
+    void pop_front() { if (head < tail) ++head; }
+    T& at (long long i) { return a[(size_t) (i % Cap)]; }
+    const T& at (long long i) const { return a[(size_t) (i % Cap)]; }
+    T& front() { return at (head); } const T& front() const { return at (head); }
+    T& back() { return at (tail - 1); } const T& back() const { return at (tail - 1); }
+    template <typename R, typename V> struct It
+    {
+        R* r; long long i;
+        V& operator*() const { return r->at (i); }
+        It& operator++() { ++i; return *this; }
+        bool operator!= (const It& o) const { return i != o.i; }
+    };
+    It<Ring, T> begin() { return { this, head }; } It<Ring, T> end() { return { this, tail }; }
+    It<const Ring, const T> begin() const { return { this, head }; } It<const Ring, const T> end() const { return { this, tail }; }
+};
 
 class Tuner
 {
@@ -60,7 +85,7 @@ public:
         std::fill (dec.begin(), dec.end(), 0.0);
         for (auto& f : aa) f.z1 = f.z2 = 0;
         n = 0; decPos = 0; decCount = 0; hopCount = 0; lvl = 0;
-        track.clear();
+        track.clear(); vCur = 0;
         marks.clear(); nextMark = 0;
         synth = -1;
         corr = 0; noteCur = -1; voicedMix = 0;
@@ -135,8 +160,9 @@ private:
     long long n = 0;
     int decPos = 0, decCount = 0, hopCount = 0;
     double lvl = 0;
-    std::deque<Frame> track;
-    std::deque<std::pair<long long, double>> marks;   // analysis mark time, period there
+    Ring<Frame, 128> track;
+    Ring<std::pair<long long, double>, 512> marks;   // analysis mark time, period there
+    long long vCur = 0;   // voicedAt cursor (its time only moves forward)
     long long nextMark = 0, synth = -1; double synthF = -1;
     double corr = 0, voicedMix = 0;
     int noteCur = -1;
@@ -221,7 +247,7 @@ private:
         const int cand = nearest();
         if (noteCur < 0 || (cand != noteCur && std::abs (midi - noteCur) > std::abs (midi - cand) + 0.15)) noteCur = cand;
         double dev = (noteCur - midi) * 100;   // cents
-        if (std::abs (dev) < 30) dev *= 1 - hum;
+        dev *= 1 - hum * std::clamp ((40 - std::abs (dev)) / 20, 0.0, 1.0);   // humanize fades out between 20 and 40 cents
         // speed: 100 = instant, 0 = ~400 ms glide (per detector hop)
         const double tc = 0.4 * (1 - speed) * (1 - speed);
         const double hopS = (double) hopD / dsr;
@@ -231,12 +257,14 @@ private:
     }
 
     // --- interpolated track at input time t
-    bool voicedAt (long long t) const
+    bool voicedAt (long long t)
     {
         if (track.empty()) return false;
-        const Frame* best = &track.front();
-        for (auto& f : track) { if (f.t > t) break; best = &f; }
-        return best->voiced;
+        long long i = std::min (std::max (vCur, track.head), track.tail - 1);
+        while (i > track.head && track.at (i).t > t) --i;
+        while (i + 1 < track.tail && track.at (i + 1).t <= t) ++i;
+        vCur = i;
+        return track.at (i).voiced;
     }
     void frameAt (long long t, double& period, double& ratio, bool& vo) const
     {

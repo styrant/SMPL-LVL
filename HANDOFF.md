@@ -8,10 +8,21 @@ Read CLAUDE.md first. Branch: `ccr-eb620521-xdmhuj` (commit and push there; no P
 - Never name the commercial reference plug-ins in the product or repo; call them "reference captures".
 - Isolate modules when comparing (other SMPL VOX modules off, Level = 0).
 
-## Current state (SMPL VOX 0.11.0, smpl-capture 0.9.1)
+## Current state (SMPL VOX 0.11.1, smpl-capture 0.9.1)
+- **Modular chain** (`SmplLvlDSP.h` `Order`, `PluginProcessor.cpp` `addModule`/`removeModule`/`setOrder`): ids LOW CUT 0, GATE 1, LEVEL 2, SHAPE 3,
+  COMP 4, DE-ESS 5, EQ 6, SAT 7, second instances COMP 2..SAT 2 = 8..11 (param ids end in "2"), TUNE 12. Default chain LOW CUT, LEVEL, SHAPE, DE-ESS, COMP, EQ.
+  Order is saved as the "order" comma string ("orderV" 2). Removing a first instance promotes the second. Chain edits are not host parameters
+  (no undo/automation). Modules re-entering the chain reset their state. The editor adds from "+" / divider "+", reorders by the grip,
+  removes by × or by dragging out of the row; the cog panel's 1 | 2 switches EQ/COMP/SAT settings between instances.
+- **Latency**: 1218 at 48 kHz without TUNE (2 × (de-ess 512 + sat 23 + comp lookahead 74)); +2032 when TUNE is in the chain (3250).
+- **TUNE** (`SmplTune.h`): YIN on a ~12 kHz decimated copy (32 ms window, 5 ms hop, 80–1000 Hz), full-rate refine, note hysteresis 0.15 st,
+  speed tc = 0.4·(1−speed)², humanize fades out between 20 and 40 cents, TD-PSOLA (Hann grains of 2P, fractional synthesis spacing),
+  unvoiced audio dry with a 10 ms crossfade. Fixed ring buffers (no allocation in process). ~2 % CPU of real time.
+  Test: `tests/tune_test.cpp` (synthetic segments within ±3.5 c; real vocal median error 23.6 → 8.2 c at speed 100).
+- **Meters**: 300 ms RMS bar, sample-peak hold marker, clip light latched on any sample ≥ −0.01 dBFS (3 s, click to clear).
 - **COMP** (`plugin/Source/SmplLvlDSP.h`, compModule): fitted to two reference captures. Static curve out = G·a/(1+(G−1)a), G=10^(D/20).
   Linked true-peak detector (4× Kaiser-sinc, ±10 taps), lookahead 64 + 10 = compLA 74, hold 3.369 ms, slow stage charge 0.2068 s,
-  release 0.7098·(D/18)^−0.4758 with gap speed-up k 0.3457 exp 0.6068, second slow stage 38.5 ms, attack 0.4586 ms, smoothing 5.5 ms, trim −0.2198 dB. Plug-in latency 609.
+  release 0.7098·(D/18)^−0.4758 with gap speed-up k 0.3457 exp 0.6068, second slow stage 38.5 ms, attack 0.4586 ms, smoothing 5.5 ms, trim −0.2198 dB.
 - **Leveller** (levelModule): matched to a reference leveller. K-weighted detector 15 ms rise / 0.387 s fall, kCalFit −4.65, slope 0.6621, max boost 14 dB,
   ramps down 250 / up 9.66 dB/s. Built-in gate: own 3.6 ms detector, opens at Lg ≥ −39.5 or peak ≥ −31 dBFS (20 ms decay), hysteresis 3.924 dB, hold 82 ms,
   depth −25.42 dB, closes 34·amount^0.949 dB/s, opens 571 dB/s. Error 13 → 1.06 dB. CI DSP check: +8.3 vs +9.0 reference (±1.5).
