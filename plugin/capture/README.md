@@ -130,6 +130,8 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 - SMPTE and CCIF two-tone signals (intermodulation).
 - IMD grid: low tones of 40, 60 and 120 Hz × high tones of 3, 7 and 12 kHz × levels of −18, −9 and −3 dBFS (4:1).
 - Exponential sine sweeps at −36, −24, −18, −12, −6 and 0 dBFS, each followed by 0.5 s of silence. Deconvolving with the inverse sweep separates the response of each harmonic.
+- Settled 1 kHz tones at seven levels, 2 s each, measured over the last second.
+- Slow level ramps: a sine at 100 Hz, 1 kHz and 5 kHz, from −60 to 0 dBFS and back at 4 dB/s (harmonics and gain at every level, rising and falling).
 - Harmonic steps at 100 Hz and 1 kHz: −30 dBFS for 1 s, −6 dBFS for 2 s, then −30 dBFS for 2 s (how the harmonics settle after a level change).
 - Pink noise at three levels.
 - Transients and a level step.
@@ -158,6 +160,8 @@ Measurements per segment, depending on its kind:
 - **Level steps:** gain before, during and after the step; attack and release times (to 90%, and 10–90%); overshoot; and a flag for a release that hadn't finished.
 - **Sweeps and noise:** response in ⅓-octave bands.
 - **Two-tone signals and the IMD grid:** IMD %, or CCIF d2 and d3.
+- **Tones:** also the phase of H2 and H3 relative to the fundamental (`h2_h3_phase_deg`).
+- **Level ramps:** every 50 ms: input level, gain, H2 / H3 level and phase (`level_track_db`, `gain_track_db`, `h2_track_db`, `h3_track_db`, `h2_phase_deg`, `h3_phase_deg`).
 - **Harmonic steps:** fundamental gain, H2 and H3 every 20 ms (`gain_track_db`, `h2_track_db`, `h3_track_db`), with the step times (`up_ms`, `down_ms`).
 - **Compact audio** keeps the tones, two-tone signals, sweeps and harmonic steps in full, so harmonics can be followed over time.
 - **Transients:** peak gain and body gain.

@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.10.0";
+static constexpr const char* kToolVersion = "0.11.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -761,6 +761,22 @@ struct Stim
         auto& g = addSeg ("ess", s, len); g.freq = f0; g.freq2 = f1; g.level = L;
         silence (tailSec); phase = 0;
     }
+    // continuous sine, level ramped lo -> hi -> lo at a constant dB/s (harmonics and gain at every level, rising and falling)
+    void satRamp (double f, double lo, double hi, double dbPerSec)
+    {
+        const auto s = now(); const double secs = (hi - lo) / dbPerSec; const int64 half = smp (secs);
+        sineRun (f, -200, lo, smp (0.3), 0.005);   // settle at the bottom first
+        const auto r0 = now();
+        for (int64 i = 0; i < 2 * half; ++i)
+        {
+            const double t = (double) (i < half ? i : 2 * half - i) / (double) half, L = lo + (hi - lo) * t;
+            x.push_back ((float) (std::pow (10.0, L / 20) * std::sin (phase)));
+            phase += 2 * kPi * f / sr; if (phase > 2 * kPi) phase -= 2 * kPi;
+        }
+        sineRun (f, lo, -200, smp (0.005), 0.005); phase = 0;
+        auto& g = addSeg ("sat_ramp", s, now() - s);
+        g.freq = f; g.level = lo; g.high = hi; g.tUp = r0; g.tDown = r0 + half;
+    }
     // tone held quiet, then loud, then quiet again: how the harmonics settle after a level change (bias drift, slow stages)
     void harmStep (double f, double low, double high, double lowSec, double highSec, double tailSec)
     {
@@ -1064,6 +1080,14 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
         s.stepResponse (1000, -30, -6, 1.0, 1.5, 2.5);
         s.silence (0.3);
         for (double f : { 100.0, 1000.0 }) { s.harmStep (f, -30, -6, 1.0, 2.0, 2.0); s.silence (0.3); }
+        // settled 1 kHz tones (2 s each, measured over the last second) and slow level ramps (-60 -> 0 -> -60 dBFS at 4 dB/s)
+        for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 })
+        {
+            s.tone (1000, L, 2.0, "tone_long");
+            auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.995); g.aLen = s.smp (1.0);
+        }
+        s.silence (0.3);
+        for (double f : { 100.0, 1000.0, 5000.0 }) { s.satRamp (f, -60, 0, 4); s.silence (0.3); }
     }
     else if (type == target)
     {
@@ -1164,7 +1188,8 @@ static bool loadStimFrom (const File& dir, Stim& st, String& err)
         g.freq = (double) v["freq_hz"]; g.freq2 = (double) v["freq2_hz"]; g.level = (double) v["level_db"];
         g.file = v["stem"].toString(); g.variant = v["variant"].toString();
         g.stimSplit = v["stimulus_split"].toString().isEmpty() ? String ("train") : v["stimulus_split"].toString();
-        if (g.kind == "step_response" || g.kind == "harm_step")   // edges: found in the signal (first sample above / below the mid level)
+        if (g.kind == "sat_ramp") { g.high = (double) v["m"]["high_db"]; g.tUp = g.start + (int64) std::llround (st.sr * 0.3); g.tDown = g.tUp + (int64) std::llround (st.sr * (g.high - g.level) / 4); }
+        else if (g.kind == "step_response" || g.kind == "harm_step")   // edges: found in the signal (first sample above / below the mid level)
         {
             g.high = (double) v["m"]["high_db"];
             const double thr = std::pow (10.0, (g.level + g.high) / 40);
@@ -1548,12 +1573,40 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
     {
         o->setProperty ("out_level_db", num (sg.level + db (ro / std::max (ri, 1e-12)), 2));   // output level of an input at 'level' dBFS peak
         harmonics (*o, yo, n, sg.freq, sr);
+        if (sg.freq > 0 && 3 * sg.freq < sr / 2)   // phase of H2 / H3 relative to the fundamental (deg; k * phase(H1) removed)
+        {
+            auto ph = [&] (double f) { double re = 0, im = 0; for (int64 i = 0; i < n; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * kPi * (double) i / (double) n), a = 2 * kPi * f * (double) (sg.aStart + i) / sr; re += w * yo[i] * std::cos (a); im -= w * yo[i] * std::sin (a); } return std::atan2 (im, re); };
+            const double p1 = ph (sg.freq);
+            auto rel = [&] (int k) { double d = ph (k * sg.freq) - k * p1; while (d > kPi) d -= 2 * kPi; while (d < -kPi) d += 2 * kPi; return num (d * 180 / kPi, 1); };
+            Array<var> pp; pp.add (rel (2)); pp.add (rel (3)); o->setProperty ("h2_h3_phase_deg", pp);
+        }
         // waveshape snapshot: hundreds of cycles averaged into one (64 points, same phase reference for in and out)
         if (sg.freq > 0 && sg.freq < sr / 4)
         {
             o->setProperty ("cycle_in", cycleSnapshot (xi, n, sg.aStart, sg.freq, sr));
             o->setProperty ("cycle_out", cycleSnapshot (yo, n, sg.aStart, sg.freq, sr));
         }
+    }
+    else if (k == "sat_ramp")
+    {   // 50 ms blocks over the ramp (up then down): input level, gain, H2 / H3 level and phase re the fundamental
+        const int64 blk = (int64) std::llround (sr * 0.05), r0 = sg.tUp - sg.aStart, nb = (2 * (sg.tDown - sg.tUp)) / blk;
+        Array<var> lv, gn, h2, h3, p2, p3;
+        auto dft = [&] (const float* v, int64 a, double f, double& re, double& im) { re = im = 0; for (int64 i = a; i < a + blk; ++i) { const double w = 0.5 - 0.5 * std::cos (2 * kPi * (double) (i - a) / (double) blk), ph = 2 * kPi * f * (double) (sg.aStart + i) / sr; re += w * v[i] * std::cos (ph); im -= w * v[i] * std::sin (ph); } };
+        for (int64 j = 0; j < nb; ++j)
+        {
+            const int64 a = r0 + j * blk; if (a + blk > n) break;
+            double xr, xi2, r1, i1, r2, i2, r3, i3;
+            dft (xi, a, sg.freq, xr, xi2); dft (yo, a, sg.freq, r1, i1);
+            const double m0 = std::hypot (xr, xi2), m1 = std::hypot (r1, i1);
+            lv.add (num (db (m0 * 4 / (double) blk), 2)); gn.add (num (db (m1 / std::max (m0, 1e-30)), 2));
+            const double p1 = std::atan2 (i1, r1);
+            auto rel = [&] (double re, double im, int kk) { double d = std::atan2 (im, re) - kk * p1; while (d > kPi) d -= 2 * kPi; while (d < -kPi) d += 2 * kPi; return num (d * 180 / kPi, 1); };
+            if (2 * sg.freq < sr / 2) { dft (yo, a, 2 * sg.freq, r2, i2); h2.add (num (db (std::hypot (r2, i2) / std::max (m1, 1e-30)), 1)); p2.add (rel (r2, i2, 2)); }
+            if (3 * sg.freq < sr / 2) { dft (yo, a, 3 * sg.freq, r3, i3); h3.add (num (db (std::hypot (r3, i3) / std::max (m1, 1e-30)), 1)); p3.add (rel (r3, i3, 3)); }
+        }
+        o->setProperty ("block_ms", 50); o->setProperty ("level_track_db", lv); o->setProperty ("gain_track_db", gn);
+        o->setProperty ("h2_track_db", h2); o->setProperty ("h3_track_db", h3); o->setProperty ("h2_phase_deg", p2); o->setProperty ("h3_phase_deg", p3);
+        o->setProperty ("high_db", sg.high); o->setProperty ("rate_db_per_s", 4);
     }
     else if (k == "harm_step")
     {   // fundamental gain and H2 / H3 (dB re fundamental) in 20 ms blocks over the whole segment; edges in ms from the start
@@ -1707,7 +1760,7 @@ static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double
         else if (kd == "transients") keep (g.start, ms (1000));
         else if (kd == "crest" || kd == "pink" || kd == "target_noise") { keep (g.start, ms (300)); keep (g.aStart, ms (300)); }
         else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
-        else if (kd == "tone" || kd == "tone_high" || kd.startsWith ("imd_") || kd == "harm_step") keep (g.start, g.len);   // harmonics over time
+        else if (kd.startsWith ("tone") || kd.startsWith ("imd_") || kd == "harm_step" || kd == "sat_ramp") keep (g.start, g.len);   // harmonics over time
         else if (kd == "ess") keep (g.start, g.len + ms (500));   // with its tail
     }
     return k;
