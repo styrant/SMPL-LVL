@@ -1,6 +1,6 @@
 # Handoff notes (for a new Claude Code session)
 
-Read CLAUDE.md first. Branch: `ccr-eb620521-xdmhuj` (commit and push there; no PRs). CI publishes the installer to the rolling `latest` pre-release; the capture tool is a CI artifact only (never on the release).
+Read CLAUDE.md first. v1.0.0 is the first full GitHub release (tag v1.0.0); later builds go to the rolling "latest" pre-release until the user says otherwise. Branch: `ccr-eb620521-xdmhuj` (commit and push there; no PRs). CI publishes the installer to the rolling `latest` pre-release; the capture tool is a CI artifact only (never on the release).
 
 ## User rules
 - UI changes: HTML draft first; "commit changes" = build it into the VST.
@@ -8,7 +8,7 @@ Read CLAUDE.md first. Branch: `ccr-eb620521-xdmhuj` (commit and push there; no P
 - Never name the commercial reference plug-ins in the product or repo; call them "reference captures".
 - Isolate modules when comparing (other SMPL VOX modules off, Level = 0).
 
-## Current state (SMPL VOX 0.11.1, smpl-capture 0.9.1)
+## Current state (SMPL VOX 1.0.0, smpl-capture 0.9.1)
 - **Modular chain** (`SmplLvlDSP.h` `Order`, `PluginProcessor.cpp` `addModule`/`removeModule`/`setOrder`): ids LOW CUT 0, GATE 1, LEVEL 2, SHAPE 3,
   COMP 4, DE-ESS 5, EQ 6, SAT 7, second instances COMP 2..SAT 2 = 8..11 (param ids end in "2"), TUNE 12. Default chain LOW CUT, LEVEL, SHAPE, DE-ESS, COMP, EQ.
   Order is saved as the "order" comma string ("orderV" 2). Removing a first instance promotes the second. Chain edits are not host parameters
