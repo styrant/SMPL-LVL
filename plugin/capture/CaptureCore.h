@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.11.0";
+static constexpr const char* kToolVersion = "0.11.1";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -1060,13 +1060,14 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
     else if (type == saturation)
     {
         for (double f : { 100.0, 300.0, 1000.0, 3000.0, 6000.0, 10000.0 })   // 6 / 10 kHz: where the treble meets the curve (tone before vs after it)
-            for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) if (f * 1.05 < sr / 2) s.tone (f, L, 0.4);
-        for (double f : { 7000.0, 11000.0, 15000.0 })
-            for (double L : { -6.0, 0.0 }) if (f * 1.05 < sr / 2) s.tone (f, L, 0.4, "tone_high");
+            for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) if (f * 1.05 < sr / 2)
+            {   // 1 s, measured over the last 0.5 s, so slow stages have settled
+                s.tone (f, L, 1.0);
+                auto& g = s.segs.back(); g.aStart = g.start + s.smp (0.495); g.aLen = s.smp (0.5);
+            }
+        for (double f : { 7000.0, 11000.0, 15000.0 }) if (f * 1.05 < sr / 2) s.tone (f, 0.0, 0.4, "tone_high");   // aliasing check
         s.silence (0.3);
-        for (double L : { -24.0, -6.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (0.3); }
         for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
-        for (double L : { -12.0, -3.0 }) if (20000 < sr * 0.47) s.twoTone (19000, 20000, 0, L, 1.0, "imd_ccif");
         // IMD grid: low tone x high tone x level (SMPTE-style 4:1)
         for (double lo : { 40.0, 60.0, 120.0 })
             for (double hi : { 3000.0, 7000.0, 12000.0 })
@@ -1639,12 +1640,13 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
         o->setProperty ("high_db", sg.high);
         o->setProperty ("hold_ms", num ((double) (sg.tDown - sg.tUp) * 1000.0 / sr, 0));
     }
-    else if (k == "sweep" || k == "pink" || k == "stem" || k == "program" || k == "target_noise" || k.startsWith ("sib_"))
+    else if (k == "sweep" || k == "ess" || k == "pink" || k == "stem" || k == "program" || k == "target_noise" || k.startsWith ("sib_"))
     {
         const auto si = spectrumOf (xi, n, sr, false), so = spectrumOf (yo, n, sr, false);
         o->setProperty ("third_octave_hz", [] { Array<var> a; for (double f : thirdOctaves()) a.add (num (f, 1)); return a; }());
-        o->setProperty (k == "sweep" ? "response_db" : "tone_db", bandRatio (si, so, k == "sweep" ? sg.freq * 1.2 : 20, k == "sweep" ? sg.freq2 / 1.2 : sr * 0.45));
-        if (k != "sweep")   // absolute spectra, normalised to their 100 Hz - 10 kHz average (the tonal shape, independent of loudness)
+        const bool sw = k == "sweep" || k == "ess";
+        o->setProperty (sw ? "response_db" : "tone_db", bandRatio (si, so, sw ? sg.freq * 1.2 : 20, sw ? sg.freq2 / 1.2 : sr * 0.45));
+        if (! sw)   // absolute spectra, normalised to their 100 Hz - 10 kHz average (the tonal shape, independent of loudness)
         {
             o->setProperty ("in_spectrum_db", bandLevels (si, sr));
             o->setProperty ("out_spectrum_db", bandLevels (so, sr));
@@ -2390,14 +2392,14 @@ static int runJob (Job job)
                 const auto& mm = row["m"];
                 if (kind == "static_step" && (double) row["freq_hz"] == 1000) a.push_back ({ (double) row["level_db"], mm["out_level_db"].isVoid() ? NAN : (double) mm["out_level_db"] });
                 if ((kind == "tone" || kind == "static_step") && (double) row["freq_hz"] == 1000 && ! mm["thd_pct"].isVoid()) b.push_back ({ (double) row["level_db"], std::log10 (std::max (1e-4, (double) mm["thd_pct"])) });
-                if (kind == "sweep" && (double) row["level_db"] < -20 && mm["response_db"].isArray())
+                if ((kind == "sweep" || (kind == "ess" && (double) row["level_db"] <= -24)) && (double) row["level_db"] < -20 && mm["response_db"].isArray())
                     for (int i = 0; i < mm["response_db"].size(); ++i) if (! mm["response_db"][i].isVoid()) c.push_back ({ thirdOctaves()[(size_t) i], (double) mm["response_db"][i] });
             }
             s1.push_back ({ label (summ[k]), a }); s2.push_back ({ label (summ[k]), b }); s3.push_back ({ label (summ[k]), c });
         }
         if (job.type != saturation) html << svgPlot ("Static curve, 1 kHz", "input level (dBFS)", "output level (dB)", -60, 0, -60, 12, s1, false, true);
         html << svgPlot ("THD at 1 kHz (log10 %: -2 = 0.01 %, 0 = 1 %, 2 = 100 %)", "input level (dBFS)", "log10 THD %", -60, 0, -3, 2, s2, false, false);
-        if (job.type != compression) html << svgPlot ("Frequency response at -24 dBFS", "Hz", "dB", 20, 20000, -18, 18, s3, true, false);
+        if (job.type != compression) html << svgPlot ("Frequency response (quiet sweep)", "Hz", "dB", 20, 20000, -18, 18, s3, true, false);
         html << "</div>";
         html << "<div class='lg'>";
         for (size_t k = 0; k < s1.size(); ++k)

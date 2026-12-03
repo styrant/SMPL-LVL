@@ -124,10 +124,9 @@ The setup is saved as `job.json` in the output folder, so a capture can be repea
 - Burst timing grid: noise bursts 10, 50 and 200 ms long, with gaps of 20, 150 and 500 ms.
 
 **Saturation / tone**
-- Tones at 100 Hz, 300 Hz, 1 kHz, 3 kHz, 6 kHz and 10 kHz, at seven levels each (harmonics 2–10, THD, even/odd balance). The treble tones show whether tone shaping sits before or after the distortion.
-- Tones at 7, 11 and 15 kHz (aliasing).
-- Log sweeps at −24 and −6 dBFS (frequency response by level), each preceded by noise at the same level so slow stages settle.
-- SMPTE and CCIF two-tone signals (intermodulation).
+- Tones at 100 Hz, 300 Hz, 1 kHz, 3 kHz, 6 kHz and 10 kHz, at seven levels each, 1 s long and measured over the last 0.5 s (harmonics 2–10, THD, even/odd balance). The treble tones show whether tone shaping sits before or after the distortion.
+- Tones at 7, 11 and 15 kHz at 0 dBFS (aliasing).
+- SMPTE two-tone signals (intermodulation).
 - IMD grid: low tones of 40, 60 and 120 Hz × high tones of 3, 7 and 12 kHz × levels of −18, −9 and −3 dBFS (4:1).
 - Exponential sine sweeps at −36, −24, −18, −12, −6 and 0 dBFS, each followed by 0.5 s of silence. Deconvolving with the inverse sweep separates the response of each harmonic.
 - Settled 1 kHz tones at seven levels, 2 s each, measured over the last second.
