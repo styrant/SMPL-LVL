@@ -37,7 +37,7 @@ using namespace juce;
 
 namespace cap
 {
-static constexpr const char* kToolVersion = "0.9.1";
+static constexpr const char* kToolVersion = "0.10.0";
 static constexpr double kPi = 3.14159265358979323846;
 
 // ======================================================================= console / GUI hooks
@@ -745,6 +745,36 @@ struct Stim
         }
         auto& g = addSeg ("sweep", s, len); g.freq = f0; g.freq2 = f1; g.level = L;
     }
+    // exponential sine sweep (no preconditioning): harmonics separate by deconvolution with the inverse sweep
+    // (f0, f1, level and length are in the segment; sweep phase = 2 pi f0 T/ln(f1/f0) (e^(t ln(f1/f0)/T) - 1)), then silence for the tails
+    void ess (double f0, double f1, double L, double sec, double tailSec)
+    {
+        const auto s = now(), len = smp (sec), fade = smp (0.005);
+        const double k = std::log (f1 / f0), T = sec;
+        for (int64 i = 0; i < len; ++i)
+        {
+            const double t = (double) i / sr;
+            const double w = i < fade ? 0.5 * (1 - std::cos (kPi * (double) i / (double) fade))
+                           : i > len - fade ? 0.5 * (1 - std::cos (kPi * (double) (len - i) / (double) fade)) : 1.0;
+            x.push_back ((float) (w * std::pow (10.0, L / 20) * std::sin (2 * kPi * f0 * T / k * (std::exp (t * k / T) - 1))));
+        }
+        auto& g = addSeg ("ess", s, len); g.freq = f0; g.freq2 = f1; g.level = L;
+        silence (tailSec); phase = 0;
+    }
+    // tone held quiet, then loud, then quiet again: how the harmonics settle after a level change (bias drift, slow stages)
+    void harmStep (double f, double low, double high, double lowSec, double highSec, double tailSec)
+    {
+        const auto s = now();
+        sineRun (f, -200, low, smp (lowSec), 0.005);
+        const auto up = now();
+        sineRun (f, low, high, smp (highSec), 0.0005);
+        const auto down = now();
+        sineRun (f, high, low, smp (tailSec), 0.0005);
+        sineRun (f, low, -200, smp (0.005), 0.005);
+        phase = 0;
+        auto& g = addSeg ("harm_step", s, now() - s);
+        g.freq = f; g.level = low; g.high = high; g.tUp = up; g.tDown = down;
+    }
     void twoTone (double f1, double f2, double ratioDb, double L, double sec, const String& kind)
     {
         // peak level of the sum = L
@@ -1013,18 +1043,27 @@ static Stim makeBattery (int type, double sr, int seed, const std::vector<std::p
     }
     else if (type == saturation)
     {
-        for (double f : { 100.0, 300.0, 1000.0, 3000.0 })
-            for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) s.tone (f, L, 0.4);
+        for (double f : { 100.0, 300.0, 1000.0, 3000.0, 6000.0, 10000.0 })   // 6 / 10 kHz: where the treble meets the curve (tone before vs after it)
+            for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0 }) if (f * 1.05 < sr / 2) s.tone (f, L, 0.4);
         for (double f : { 7000.0, 11000.0, 15000.0 })
             for (double L : { -6.0, 0.0 }) if (f * 1.05 < sr / 2) s.tone (f, L, 0.4, "tone_high");
         s.silence (0.3);
         for (double L : { -24.0, -6.0 }) { s.sweep (20, std::min (20000.0, sr * 0.45), L, 4.0); s.silence (0.3); }
         for (double L : { -12.0, -3.0 }) s.twoTone (60, 7000, 12, L, 1.0, "imd_smpte");
         for (double L : { -12.0, -3.0 }) if (20000 < sr * 0.47) s.twoTone (19000, 20000, 0, L, 1.0, "imd_ccif");
+        // IMD grid: low tone x high tone x level (SMPTE-style 4:1)
+        for (double lo : { 40.0, 60.0, 120.0 })
+            for (double hi : { 3000.0, 7000.0, 12000.0 })
+                for (double L : { -18.0, -9.0, -3.0 }) if (hi * 1.1 < sr / 2) s.twoTone (lo, hi, 12, L, 0.5, "imd_grid");
+        s.silence (0.3);
+        // harmonic-separating sweeps at six levels
+        for (double L : { -36.0, -24.0, -18.0, -12.0, -6.0, 0.0 }) s.ess (20, std::min (20000.0, sr * 0.45), L, 5.0, 0.5);
         for (double L : { -30.0, -18.0, -6.0 }) s.pinkLevel (L, 2.0);
         s.transients (-6, 0.5, 2.0);
         s.silence (0.5);
         s.stepResponse (1000, -30, -6, 1.0, 1.5, 2.5);
+        s.silence (0.3);
+        for (double f : { 100.0, 1000.0 }) { s.harmStep (f, -30, -6, 1.0, 2.0, 2.0); s.silence (0.3); }
     }
     else if (type == target)
     {
@@ -1125,7 +1164,7 @@ static bool loadStimFrom (const File& dir, Stim& st, String& err)
         g.freq = (double) v["freq_hz"]; g.freq2 = (double) v["freq2_hz"]; g.level = (double) v["level_db"];
         g.file = v["stem"].toString(); g.variant = v["variant"].toString();
         g.stimSplit = v["stimulus_split"].toString().isEmpty() ? String ("train") : v["stimulus_split"].toString();
-        if (g.kind == "step_response")   // edges: found in the signal (first sample above / below the mid level)
+        if (g.kind == "step_response" || g.kind == "harm_step")   // edges: found in the signal (first sample above / below the mid level)
         {
             g.high = (double) v["m"]["high_db"];
             const double thr = std::pow (10.0, (g.level + g.high) / 40);
@@ -1516,6 +1555,22 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
             o->setProperty ("cycle_out", cycleSnapshot (yo, n, sg.aStart, sg.freq, sr));
         }
     }
+    else if (k == "harm_step")
+    {   // fundamental gain and H2 / H3 (dB re fundamental) in 20 ms blocks over the whole segment; edges in ms from the start
+        const int64 blk = (int64) std::llround (sr * 0.02), nb = n / blk;
+        Array<var> g1, h2, h3;
+        auto bin = [&] (const float* v, int64 a, double f) { double re = 0, im = 0; for (int64 i = a; i < a + blk; ++i) { const double ph = 2 * kPi * f * (double) i / sr; re += v[i] * std::cos (ph); im -= v[i] * std::sin (ph); } return std::hypot (re, im); };
+        for (int64 j = 0; j < nb; ++j)
+        {
+            const double f1 = bin (yo, j * blk, sg.freq), fi = bin (xi, j * blk, sg.freq);
+            g1.add (num (db (f1 / std::max (fi, 1e-30)), 2));
+            h2.add (2 * sg.freq < sr / 2 ? num (db (bin (yo, j * blk, 2 * sg.freq) / std::max (f1, 1e-30)), 1) : var());
+            h3.add (3 * sg.freq < sr / 2 ? num (db (bin (yo, j * blk, 3 * sg.freq) / std::max (f1, 1e-30)), 1) : var());
+        }
+        o->setProperty ("block_ms", 20); o->setProperty ("gain_track_db", g1); o->setProperty ("h2_track_db", h2); o->setProperty ("h3_track_db", h3);
+        o->setProperty ("up_ms", num ((double) (sg.tUp - sg.start) * 1000.0 / sr, 1)); o->setProperty ("down_ms", num ((double) (sg.tDown - sg.start) * 1000.0 / sr, 1));
+        o->setProperty ("high_db", sg.high);
+    }
     else if (k == "step_response")
     {
         const double ms = sr / 1000;
@@ -1542,7 +1597,7 @@ static var measureSeg (const Seg& sg, const std::vector<float>& in, const std::v
             o->setProperty ("out_spectrum_db", bandLevels (so, sr));
         }
     }
-    else if (k == "imd_smpte")
+    else if (k == "imd_smpte" || k == "imd_grid")
     {
         const auto s = spectrumOf (yo, std::min<int64> (n, 32768), sr, true);
         const double p2 = bandPow (s, sg.freq2, 3);
@@ -1652,6 +1707,8 @@ static std::vector<char> keepMask (const std::vector<Seg>& segs, int64 n, double
         else if (kd == "transients") keep (g.start, ms (1000));
         else if (kd == "crest" || kd == "pink" || kd == "target_noise") { keep (g.start, ms (300)); keep (g.aStart, ms (300)); }
         else if (kd.startsWith ("static_step")) keep (g.start, ms (30));   // the step itself; the steady part is the snapshot
+        else if (kd == "tone" || kd == "tone_high" || kd.startsWith ("imd_") || kd == "harm_step") keep (g.start, g.len);   // harmonics over time
+        else if (kd == "ess") keep (g.start, g.len + ms (500));   // with its tail
     }
     return k;
 }
