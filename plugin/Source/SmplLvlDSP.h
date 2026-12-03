@@ -122,7 +122,7 @@ struct Order
     bool operator== (const Order& o) const { if (n != o.n) return false; for (int k = 0; k < n; ++k) if (id[(size_t) k] != o.id[(size_t) k]) return false; return true; }
     bool operator!= (const Order& o) const { return ! (*this == o); }
 };
-constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kDeEss, kComp, kEq };
+constexpr Order kDefaultOrder { kLowCut, kLevel, kShape, kDeEss, kComp, kEq };
 
 struct Params
 {
