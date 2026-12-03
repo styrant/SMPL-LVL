@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 namespace smpl
@@ -98,9 +99,30 @@ struct PinkGen   // Paul Kellett's refined pink filter
     }
 };
 
-enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kEq = 6, kSat = 7, kNumModules = 8 };
-using Order = std::array<int, kNumModules>;
-constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kShape, kDeEss, kComp, kEq, kSat };
+// Ids 8..11 are the second instance of COMP / DE-ESS / EQ / SAT.
+enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kEq = 6, kSat = 7,
+              kComp2 = 8, kDeEss2 = 9, kEq2 = 10, kSat2 = 11, kNumModules = 12 };
+constexpr int baseModule (int id) { return id == kComp2 ? kComp : id == kDeEss2 ? kDeEss : id == kEq2 ? kEq : id == kSat2 ? kSat : id; }
+constexpr int instanceOf (int id) { return id >= kComp2 ? 1 : 0; }
+constexpr int secondOf (int id) { return id == kComp ? kComp2 : id == kDeEss ? kDeEss2 : id == kEq ? kEq2 : id == kSat ? kSat2 : -1; }
+
+// Variable-length chain: n module ids in signal order, each id at most once.
+struct Order
+{
+    std::array<int, kNumModules> id {};
+    int n = 0;
+    constexpr Order() = default;
+    constexpr Order (std::initializer_list<int> l) { for (int v : l) id[(size_t) n++] = v; }
+    int* begin() { return id.data(); }             int* end() { return id.data() + n; }
+    const int* begin() const { return id.data(); } const int* end() const { return id.data() + n; }
+    int& operator[] (size_t k) { return id[k]; }   int operator[] (size_t k) const { return id[k]; }
+    int size() const { return n; }
+    void push (int v) { if (n < kNumModules) id[(size_t) n++] = v; }
+    bool has (int v) const { for (int k = 0; k < n; ++k) if (id[(size_t) k] == v) return true; return false; }
+    bool operator== (const Order& o) const { if (n != o.n) return false; for (int k = 0; k < n; ++k) if (id[(size_t) k] != o.id[(size_t) k]) return false; return true; }
+    bool operator!= (const Order& o) const { return ! (*this == o); }
+};
+constexpr Order kDefaultOrder { kLowCut, kGate, kLevel, kDeEss, kComp, kEq };
 
 struct Params
 {
@@ -113,6 +135,7 @@ struct Params
     float deessAmount = 0;        // smart mode, 0..1
     float deessThreshDb = -35;    // manual mode
     int   deessMode = 0;          // 0 Smart (spectral), 1 Smart 2 (fitted wideband), 2 Manual (threshold)
+    float eqCutHz = 0;            // EQ CUT high-pass, 0 = off
     float eqLowDb = 0, eqMidDb = 0, eqHighDb = 0, eqLoHz = 120, eqMidHz = 1500, eqHiHz = 5500;
     int   eqMode = 0;
     float eqAir = 0;              // 0..1 dynamic top-end lift (EQ module)
@@ -150,7 +173,7 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 };
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
         std::array<std::atomic<float>, kMaxBands> band {};
@@ -170,12 +193,12 @@ public:
         cal = 0;
         cal = -18.0 - measurePink() + kCalFit;
         initShaper();
-        deess.prepare (sr);
-        eq3.prepare (sr);
-        sat.prepare (sr);
+        for (auto& d : deessI) d.prepare (sr);
+        for (auto& e : eq3I) e.prepare (sr);
+        for (auto& t : satSt) t.sat.prepare (sr);
         prepareComp();
         for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
-        for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); }
+        for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); padBuf[c].assign ((size_t) latency() + 1, 0.0); }
         dPos = 0;
         stBuf.assign ((size_t) std::max (1, (int) std::lround (kStereoDelayS * sr)), 0.0);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
@@ -186,14 +209,16 @@ public:
     {
         for (auto& b : det) b.reset();
         ms = 0; g = 0; lastL = -120; lvSt = lvGs = lvGg = lvPk = 0; lvClosed = false; lvHold = 0; gms = 0; gg = 0; hPk = 0; gateClosed = false; holdLeft = 0; shMs = 0; shL = -120;
-        cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); learnT = 0; fade = 1; orderInit = false;
+        for (auto& t : compSt) t.clear(); learnT = 0; fade = 1; orderInit = false;
         luDry = luWet = 0; matchDb = 0; mb = 0;
         for (auto& c : kDry) for (auto& b : c) b.reset();
         for (auto& c : kWet) for (auto& b : c) b.reset();
         for (auto& b : gdet) b.reset();
-        deess.reset();
-        eq3.reset();
-        sat.reset(); for (auto& b : satLp) b.reset(); for (auto& b : satHp) b.reset(); for (auto& d : satSide) d.fill (0); satPos = 0;
+        for (auto& d : deessI) d.reset();
+        for (auto& e : eq3I) e.reset();
+        for (auto& t : satSt) t.clear();
+        for (auto& e : eqCut) { for (auto& f : e.f) f.reset(); e.cur = kLcIdle; e.set = -1; e.active = false; }
+        for (auto& b : padBuf) std::fill (b.begin(), b.end(), 0.0);
         for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
         dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
@@ -210,7 +235,8 @@ public:
 
     // ch: array of channel pointers (1 or 2), processed in place.
     // Modules run in p.order; a reorder ducks the output for ~5 ms so the switch doesn't click.
-    void process (float* const* ch, int numCh, int n, const Params& p)
+    // p2: settings for the second instances (ids 8..11), same field names; nullptr = same as p.
+    void process (float* const* ch, int numCh, int n, const Params& p, const Params* p2 = nullptr)
     {
         numCh = std::min (numCh, kMaxCh);
         if (numCh <= 0 || n <= 0) return;
@@ -237,9 +263,14 @@ public:
         if (! orderInit) { order = p.order; orderInit = true; }
 
         const bool shOn = p.shape > 0;
-        const bool compOn = p.compDb > 0.05f;
-        if (! compOn || p.compChar != lastCompChar) { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
-        lastCompChar = p.compChar;
+        const Params* PI[2] = { &p, p2 ? p2 : &p };
+        bool compOnI[2];
+        for (int i = 0; i < 2; ++i)
+        {
+            compOnI[i] = PI[i]->compDb > 0.05f;
+            if (! compOnI[i] || PI[i]->compChar != compSt[i].lastCompChar) compSt[i].clearEnv();
+            compSt[i].lastCompChar = PI[i]->compChar;
+        }
         const double ea = std::exp (-1.0 / (std::max (0.02f, p.shapeSpeedS) * sr));
         const double fadeStep = 1.0 / (0.005 * sr);
         const double stA = 1 - std::exp (-1.0 / (0.02 * sr));   // STEREO amount smoothing
@@ -250,10 +281,11 @@ public:
         {
             const int len = std::min (kSub, n - done);
             updateLowCut (p.lowCutHz, len);
+            for (int i = 0; i < 2; ++i) updateEqCut (i, PI[i]->eqCutHz, len);
             for (int s = done; s < done + len; ++s)
             {
                 // order changes: fade out, swap, fade back in
-                if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; order = p.order; } }
+                if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; enterChain (order, p.order); order = p.order; } }
                 else fade = std::min (1.0, fade + fadeStep);
 
                 double x[kMaxCh], dry[kMaxCh];
@@ -269,16 +301,19 @@ public:
                 for (int id : order)
                 {
                     if (id == dm) for (int c = 0; c < numCh; ++c) before[c] = x[c];
-                    switch (id)
+                    const int inst = instanceOf (id);
+                    const Params& q = *PI[inst];
+                    useInst (inst);
+                    switch (baseModule (id))
                     {
                         case kLowCut: for (int c = 0; c < numCh; ++c) x[c] = lowCut (c, x[c]); break;
                         case kGate:   gateModule (x, numCh, p); break;
                         case kLevel:  levelModule (x, numCh, p); break;
                         case kShape:  if (shOn) shapeModule (x, numCh, ea); break;
-                        case kEq:     eq3.process (x, numCh, p.eqLowDb, p.eqMidDb, p.eqHighDb, p.eqLoHz, p.eqMidHz, p.eqHiHz, p.eqMode, p.eqAir, p.airMode); break;
-                        case kSat:    satModule (x, numCh, p); break;
-                        case kDeEss:  deess.process (x, numCh, p.deessAmount, p.deessThreshDb, p.deessMode); break;
-                        case kComp:   compModule (x, numCh, p, compOn); break;
+                        case kEq:     runEqCut (inst, x, numCh); EQ->process (x, numCh, q.eqLowDb, q.eqMidDb, q.eqHighDb, q.eqLoHz, q.eqMidHz, q.eqHiHz, q.eqMode, q.eqAir, q.airMode); break;
+                        case kSat:    satModule (x, numCh, q); break;
+                        case kDeEss:  DS->process (x, numCh, q.deessAmount, q.deessThreshDb, q.deessMode); break;
+                        case kComp:   compModule (x, numCh, q, compOnI[inst]); break;
                         default: break;
                     }
                     latUpTo += moduleLatency (id);
@@ -288,6 +323,8 @@ public:
                         latAt = latUpTo;
                     }
                 }
+                // pad to the fixed latency, so adding / removing modules never changes it
+                for (int c = 0; c < numCh; ++c) x[c] = ring (padBuf[c], x[c], latency() - latUpTo);
                 // FX: STEREO (measured width): the mid, delayed 8.6 ms, is added to L and taken from R.
                 // Mid is untouched, so it folds back to mono exactly.
                 if (numCh == 2 && ! stBuf.empty())
@@ -341,7 +378,7 @@ public:
     std::vector<double> stBuf; int stPos = 0; double stW = 0;
 
     // delta delay lines (one write per sample at dPos; read d samples back)
-    std::vector<double> dPre[kMaxCh], dOut[kMaxCh];
+    std::vector<double> dPre[kMaxCh], dOut[kMaxCh], padBuf[kMaxCh];
     int dPos = 0;
     inline double ring (std::vector<double>& b, double in, int d, bool = false)
     {
@@ -361,14 +398,16 @@ public:
 
     static bool validOrder (const Order& o)
     {
+        if (o.n < 0 || o.n > kNumModules) return false;
         int seen = 0;
         for (int id : o) { if (id < 0 || id >= kNumModules || (seen & (1 << id))) return false; seen |= 1 << id; }
         return true;
     }
 
     double calibration() const { return cal; }
-    int latency() const { return deess.latency() + sat.latency() + compLA; }
-    int moduleLatency (int id) const { return id == kDeEss ? deess.latency() : id == kSat ? sat.latency() : id == kComp ? compLA : 0; }
+    // fixed: room for two of each latent module (de-ess, sat, comp); unused room is padded at the end of the chain
+    int latency() const { return 2 * (deessI[0].latency() + Saturator::kLatency + compLA); }
+    int moduleLatency (int id) const { const int b = baseModule (id); return b == kDeEss ? deessI[0].latency() : b == kSat ? Saturator::kLatency : b == kComp ? compLA : 0; }
 
 private:
     static constexpr int kSub = 32;
@@ -377,9 +416,8 @@ private:
 
     double sr = 48000;
     Order order = kDefaultOrder;
-    DeEsser deess;
-    Eq3 eq3;
-    Saturator sat;
+    DeEsser deessI[2]; DeEsser* DS = &deessI[0];
+    Eq3 eq3I[2]; Eq3* EQ = &eq3I[0];
     std::vector<double> dryDly[kMaxCh];   // delays the dry/bypass path by the de-esser latency
     int dryPos = 0;
     bool orderInit = false;
@@ -555,18 +593,24 @@ private:
     static constexpr double kCompLookaheadS = 64.0 / 48000.0, kCompAttackS = 0.0004586,
                             kCompHoldS = 0.003369, kCompFastRelS = 0.0001, kCompChargeS = 0.2068, kCompSlowRelS = 0.7098, kCompSlowRelExp = -0.4758,
                             kCompGapK = 0.3457, kCompGapExp = 0.6068, kCompSlow2S = 0.03853, kCompSmoothS = 0.005502, kCompTrimDb = -0.2198;
-    int compLA = 0, cDPos = 0, cTpPos = 0;
-    std::array<std::vector<double>, kMaxCh> cDly;
-    std::array<std::array<double, 2 * kTpHalf>, kMaxCh> cTp {};
+    int compLA = 0;
+    struct CompSt
+    {
+        double cEf = 0, cEs = -120, cEs2 = -120, cE2 = -120, cGr = 0, cNet = 0;
+        int cHold = 0, lastCompChar = 0, cDPos = 0, cTpPos = 0;
+        std::array<std::vector<double>, kMaxCh> cDly;
+        std::array<std::array<double, 2 * kTpHalf>, kMaxCh> cTp {};
+        void clearEnv() { cEf = 0; cEs = cEs2 = cE2 = -120; cHold = 0; cGr = 0; cNet = 0; }
+        void clear() { clearEnv(); for (auto& d : cDly) std::fill (d.begin(), d.end(), 0.0); for (auto& c : cTp) c.fill (0); cDPos = cTpPos = 0; }
+    };
+    CompSt compSt[2]; CompSt* C = &compSt[0];
     std::array<std::array<double, 2 * kTpHalf>, 3> cTpCoef {};
 
     void prepareComp()
     {
         // the audio waits for the lookahead plus the interpolator's half length
         compLA = (int) std::lround (kCompLookaheadS * sr) + kTpHalf;
-        for (auto& d : cDly) d.assign ((size_t) compLA + 1, 0.0);
-        cDPos = 0; cTpPos = 0;
-        for (auto& c : cTp) c.fill (0);
+        for (auto& t : compSt) { for (auto& d : t.cDly) d.assign ((size_t) compLA + 1, 0.0); t.clear(); }
         auto i0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 30; ++k) { t *= (x / 2) / k; s += t * t; } return s; };
         const double beta = 8.0;
         for (int ph = 1; ph <= 3; ++ph)
@@ -584,18 +628,18 @@ private:
         double tp = 0;
         for (int c = 0; c < numCh; ++c)
         {
-            auto& r = cTp[(size_t) c];
-            r[(size_t) cTpPos] = x[c];
-            const double centre = r[(size_t) ((cTpPos + 1 + kTpHalf - 1) % (2 * kTpHalf))];
+            auto& r = C->cTp[(size_t) c];
+            r[(size_t) C->cTpPos] = x[c];
+            const double centre = r[(size_t) ((C->cTpPos + 1 + kTpHalf - 1) % (2 * kTpHalf))];
             tp = std::max (tp, std::abs (centre));
             for (int ph = 0; ph < 3; ++ph)
             {
                 double y = 0;
-                for (int j = 0; j < 2 * kTpHalf; ++j) y += cTpCoef[(size_t) ph][(size_t) j] * r[(size_t) ((cTpPos + 1 + j) % (2 * kTpHalf))];
+                for (int j = 0; j < 2 * kTpHalf; ++j) y += cTpCoef[(size_t) ph][(size_t) j] * r[(size_t) ((C->cTpPos + 1 + j) % (2 * kTpHalf))];
                 tp = std::max (tp, std::abs (y));
             }
         }
-        cTpPos = (cTpPos + 1) % (2 * kTpHalf);
+        C->cTpPos = (C->cTpPos + 1) % (2 * kTpHalf);
         return tp;
     }
     // SAT range: split into low / band / high by subtraction (low = LP(x), high = HP(x - low), band = the rest), so the three
@@ -604,32 +648,69 @@ private:
     {
         const double lo = std::clamp ((double) p.satLoHz, 20.0, 0.45 * sr), hi = std::clamp ((double) p.satHiHz, lo * 1.5, 0.45 * sr);
         const bool split = p.satAmount > 0 && (lo > 21 || hi < 0.45 * sr - 1);
-        if (lo != satLoSet || hi != satHiSet)
+        if (lo != S->satLoSet || hi != S->satHiSet)
         {
-            satLoSet = lo; satHiSet = hi;
-            for (int c = 0; c < kMaxCh; ++c) { satLp[c].lowPass (sr, lo, 0.7071); satHp[c].highPass (sr, hi, 0.7071); }
+            S->satLoSet = lo; S->satHiSet = hi;
+            for (int c = 0; c < kMaxCh; ++c) { S->satLp[c].lowPass (sr, lo, 0.7071); S->satHp[c].highPass (sr, hi, 0.7071); }
         }
-        const int L = (int) satSide[0].size();
+        const int L = (int) S->satSide[0].size();
         double side[kMaxCh] {};
         for (int c = 0; c < numCh; ++c)
         {
-            const double low = satLp[c].run (x[c]), rest = x[c] - low, high = satHp[c].run (rest);
+            const double low = S->satLp[c].run (x[c]), rest = x[c] - low, high = S->satHp[c].run (rest);
             side[c] = split ? low + high : 0.0;
             if (split) x[c] = rest - high;
         }
-        sat.process (x, numCh, p.satAmount, p.satMode, p.satTrimDb, p.satMix);
+        S->sat.process (x, numCh, p.satAmount, p.satMode, p.satTrimDb, p.satMix);
         for (int c = 0; c < numCh; ++c)
         {
-            auto& d = satSide[(size_t) c];
-            const double late = d[(size_t) ((satPos + 1) % L)];
-            d[(size_t) satPos] = side[c];
+            auto& d = S->satSide[(size_t) c];
+            const double late = d[(size_t) ((S->satPos + 1) % L)];
+            d[(size_t) S->satPos] = side[c];
             x[c] += late;
         }
-        satPos = (satPos + 1) % L;
+        S->satPos = (S->satPos + 1) % L;
     }
-    Biquad satLp[kMaxCh], satHp[kMaxCh];
-    std::array<std::array<double, Saturator::kLatency + 1>, kMaxCh> satSide {};
-    int satPos = 0; double satLoSet = -1, satHiSet = -1;
+    struct SatSt
+    {
+        Saturator sat;
+        Biquad satLp[kMaxCh], satHp[kMaxCh];
+        std::array<std::array<double, Saturator::kLatency + 1>, kMaxCh> satSide {};
+        int satPos = 0; double satLoSet = -1, satHiSet = -1;
+        void clear() { sat.reset(); for (auto& b : satLp) b.reset(); for (auto& b : satHp) b.reset(); for (auto& d : satSide) d.fill (0); satPos = 0; }
+    };
+    SatSt satSt[2]; SatSt* S = &satSt[0];
+    inline void useInst (int i) { C = &compSt[i]; S = &satSt[i]; DS = &deessI[i]; EQ = &eq3I[i]; }
+
+    // EQ CUT: 12 dB/oct high-pass per EQ instance, glides like the low cut (off = 10 Hz, then bypassed)
+    struct CutSt { Biquad f[kMaxCh]; double cur = 10.0, set = -1; bool active = false; };
+    CutSt eqCut[2];
+    void updateEqCut (int i, float hz, int n)
+    {
+        auto& e = eqCut[i];
+        const double target = hz > 0 ? (double) hz : kLcIdle;
+        if (! e.active && hz > 0) { for (auto& b : e.f) b.reset(); e.cur = kLcIdle; }
+        e.cur = std::exp (std::log (e.cur) + (std::log (target) - std::log (e.cur)) * (1 - std::exp (-n / (0.03 * sr))));
+        e.active = hz > 0 || e.cur > kLcIdle * 1.05;
+        if (e.active && std::abs (e.cur - e.set) > e.cur * 0.002)
+        {
+            e.set = e.cur; Biquad h; h.highPass (sr, e.cur, .7071);
+            for (auto& b : e.f) { b.b0 = h.b0; b.b1 = h.b1; b.b2 = h.b2; b.a1 = h.a1; b.a2 = h.a2; }
+        }
+    }
+    inline void runEqCut (int i, double* x, int numCh) { if (eqCut[i].active) for (int c = 0; c < numCh; ++c) x[c] = eqCut[i].f[c].run (x[c]); }
+    void enterChain (const Order& from, const Order& to)   // modules that join the chain start from a clean state
+    {
+        for (int id : to)
+        {
+            if (from.has (id)) continue;
+            const int b = baseModule (id), i = instanceOf (id);
+            if (b == kComp) compSt[i].clear();
+            else if (b == kSat) satSt[i].clear();
+            else if (b == kDeEss) deessI[i].reset();
+            else if (b == kEq) { eq3I[i].reset(); for (auto& f : eqCut[i].f) f.reset(); }
+        }
+    }
 
     // the audio is delayed by the lookahead (always, so latency never changes); the gain comes from the early signal
     inline void compModule (double* x, int numCh, const Params& p, bool on)
@@ -641,12 +722,12 @@ private:
             double pk = 0;
             for (int c = 0; c < numCh; ++c)
             {
-                auto& d = cDly[(size_t) c];
-                d[(size_t) cDPos] = x[c];
-                x[c] = d[(size_t) ((cDPos + 1) % L)];
+                auto& d = C->cDly[(size_t) c];
+                d[(size_t) C->cDPos] = x[c];
+                x[c] = d[(size_t) ((C->cDPos + 1) % L)];
                 pk = std::max (pk, std::abs (x[c]));
             }
-            cDPos = (cDPos + 1) % L;
+            C->cDPos = (C->cDPos + 1) % L;
             const double cg = on ? compFitted (pk, p, p.compChar == 4 ? kXV : p.compChar == 3 ? k2B : p.compChar == 2 ? k1B : k76) : 1.0;
             for (int c = 0; c < numCh; ++c) x[c] *= cg;
             return;
@@ -654,11 +735,11 @@ private:
         const double cg = on ? compressor (tp, p) : 1.0;
         for (int c = 0; c < numCh; ++c)
         {
-            auto& d = cDly[(size_t) c];
-            d[(size_t) cDPos] = x[c];
-            x[c] = d[(size_t) ((cDPos + 1) % L)] * cg;
+            auto& d = C->cDly[(size_t) c];
+            d[(size_t) C->cDPos] = x[c];
+            x[c] = d[(size_t) ((C->cDPos + 1) % L)] * cg;
         }
-        cDPos = (cDPos + 1) % L;
+        C->cDPos = (C->cDPos + 1) % L;
     }
     // Auto gain reference: net gain at this peak level is removed (loudness-matched on a levelled vocal).
     static constexpr double kAutoRefPeakDb = -12.0;
@@ -668,8 +749,6 @@ private:
         return 20 * std::log10 (G / (1 + (G - 1) * a));
     }
     static double autoMakeup (double D) { return compGainDb (kAutoRefPeakDb, D); }
-    double cEf = 0, cEs = -120, cEs2 = -120, cE2 = -120, cGr = 0, cNet = 0;
-    int cHold = 0, lastCompChar = 0;
 
     // Fitted characters. Both use the same detector and gain curve; only the settings differ.
     // Drive = knob dB into a 0 dBFS threshold; soft knee; no built-in makeup.
@@ -694,53 +773,53 @@ private:
     inline double compFitted (double pk, const Params& p, const FitChar& k)
     {
         const double D = p.compDb;
-        if (pk >= cEf) cEf = pk; else cEf *= std::exp (-1.0 / (k.fastRelS * sr));
-        const double fd = 20 * std::log10 (cEf + 1e-9);
-        if (fd > cEs) cEs += (fd - cEs) / (k.chargeS * sr);
+        if (pk >= C->cEf) C->cEf = pk; else C->cEf *= std::exp (-1.0 / (k.fastRelS * sr));
+        const double fd = 20 * std::log10 (C->cEf + 1e-9);
+        if (fd > C->cEs) C->cEs += (fd - C->cEs) / (k.chargeS * sr);
         else
         {
-            const double gap = (cEs - fd) / 20;
-            cEs += (fd - cEs) / (k.slowRelS * std::pow (std::clamp (D, std::max (1.0, k.driveLo), k.driveHi) / 18.0, k.slowRelExp) * sr) * (1 + k.gapK * std::pow (gap, k.gapExp));
+            const double gap = (C->cEs - fd) / 20;
+            C->cEs += (fd - C->cEs) / (k.slowRelS * std::pow (std::clamp (D, std::max (1.0, k.driveLo), k.driveHi) / 18.0, k.slowRelExp) * sr) * (1 + k.gapK * std::pow (gap, k.gapExp));
         }
-        cEs2 = cEs > cEs2 ? cEs : cEs2 + (cEs - cEs2) * std::min (1.0, 1.0 / (k.slow2S * sr));
-        const double m = std::max (fd, cEs2);
-        cE2 = m > cE2 ? cE2 + (m - cE2) * (1 - std::exp (-1.0 / (k.attackS * sr))) : cE2 + (m - cE2) / (k.smoothS * sr);
-        cGr = grFitted (cE2 + D, k);
-        double net = -cGr;
+        C->cEs2 = C->cEs > C->cEs2 ? C->cEs : C->cEs2 + (C->cEs - C->cEs2) * std::min (1.0, 1.0 / (k.slow2S * sr));
+        const double m = std::max (fd, C->cEs2);
+        C->cE2 = m > C->cE2 ? C->cE2 + (m - C->cE2) * (1 - std::exp (-1.0 / (k.attackS * sr))) : C->cE2 + (m - C->cE2) / (k.smoothS * sr);
+        C->cGr = grFitted (C->cE2 + D, k);
+        double net = -C->cGr;
         if (p.compAutoGain) net += grFitted (kAutoRefPeakDb + D, k);   // same fixed loudness compensation as the Classic curve
-        cNet = net;
+        C->cNet = net;
         return std::pow (10.0, net / 20);
     }
 
     inline double compressor (double pk, const Params& p)
     {
         const double D = p.compDb;
-        if (pk >= cEf) { cEf = pk; cHold = (int) (kCompHoldS * sr); }
-        else if (cHold > 0) --cHold;
-        else cEf *= std::exp (-1.0 / (kCompFastRelS * sr));
-        const double fd = 20 * std::log10 (cEf + 1e-9);
-        if (fd > cEs) cEs += (fd - cEs) / (kCompChargeS * sr);
+        if (pk >= C->cEf) { C->cEf = pk; C->cHold = (int) (kCompHoldS * sr); }
+        else if (C->cHold > 0) --C->cHold;
+        else C->cEf *= std::exp (-1.0 / (kCompFastRelS * sr));
+        const double fd = 20 * std::log10 (C->cEf + 1e-9);
+        if (fd > C->cEs) C->cEs += (fd - C->cEs) / (kCompChargeS * sr);
         else
         {
-            const double gap = (cEs - fd) / 20;   // bigger drops release faster
-            cEs += (fd - cEs) / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr) * (1 + kCompGapK * std::pow (gap, kCompGapExp));
+            const double gap = (C->cEs - fd) / 20;   // bigger drops release faster
+            C->cEs += (fd - C->cEs) / (kCompSlowRelS * std::pow (std::max (D, 1.0) / 18.0, kCompSlowRelExp) * sr) * (1 + kCompGapK * std::pow (gap, kCompGapExp));
         }
-        cEs2 = cEs > cEs2 ? cEs : cEs2 + (cEs - cEs2) * std::min (1.0, 1.0 / (kCompSlow2S * sr));
-        const double m = std::max (fd, cEs2);
-        cE2 = m > cE2 ? cE2 + (m - cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr))) : cE2 + (m - cE2) / (kCompSmoothS * sr);
-        const double gain = compGainDb (cE2, D);
-        cGr = D - gain;
+        C->cEs2 = C->cEs > C->cEs2 ? C->cEs : C->cEs2 + (C->cEs - C->cEs2) * std::min (1.0, 1.0 / (kCompSlow2S * sr));
+        const double m = std::max (fd, C->cEs2);
+        C->cE2 = m > C->cE2 ? C->cE2 + (m - C->cE2) * (1 - std::exp (-1.0 / (kCompAttackS * sr))) : C->cE2 + (m - C->cE2) / (kCompSmoothS * sr);
+        const double gain = compGainDb (C->cE2, D);
+        C->cGr = D - gain;
         double net = gain + kCompTrimDb * std::min (1.0, D / 2);   // the reference's small output trim, faded in from 0
         if (p.compAutoGain) net -= autoMakeup (D);                  // fixed compensation: no tracking, so no pumping
-        cNet = net;
+        C->cNet = net;
         return std::pow (10.0, net / 20);
     }
 
     void publish (bool shOn)
     {
-        tele.compGr = (float) cGr;
-        tele.compGain = (float) cNet;
-        tele.deessGr = (float) deess.reductionDb();
+        tele.compGr = (float) compSt[0].cGr;  tele.compGr2 = (float) compSt[1].cGr;
+        tele.compGain = (float) compSt[0].cNet; tele.compGain2 = (float) compSt[1].cNet;
+        tele.deessGr = (float) deessI[0].reductionDb(); tele.deessGr2 = (float) deessI[1].reductionDb();
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));
         tele.detDb = (float) lastL;

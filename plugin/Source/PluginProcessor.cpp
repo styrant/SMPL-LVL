@@ -35,43 +35,52 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     loR.setSkewForCentre (200); hiR.setSkewForCentre (5000);
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeLo, 1 }, "Shape Low Limit", loR, 20.0f, A().withStringFromValueFunction (hzText)));
     p.push_back (std::make_unique<P> (ParameterID { ids::shapeHi, 1 }, "Shape High Limit", hiR, 20000.0f, A().withStringFromValueFunction (hzText)));
-    p.push_back (std::make_unique<P> (ParameterID { ids::comp, 1 }, "Comp", NormalisableRange<float> (0, 40, 0.1f), 0.0f,
-                                      A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
-    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::compAuto, 1 }, "Comp Auto Gain", true));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::compChar, 1 }, "Comp Character", StringArray { "Classic", "76", "1B", "2B", "XV" }, 0));
-    p.push_back (std::make_unique<P> (ParameterID { ids::deess, 1 }, "De-Ess", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
-    p.push_back (std::make_unique<P> (ParameterID { ids::deessThresh, 1 }, "De-Ess Threshold", NormalisableRange<float> (-60, 0, 0.1f), -35.0f,
-                                      A().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::deessMode, 1 }, "De-Ess Mode", StringArray { "Smart", "Smart 2", "Manual" }, 0));
-    auto eqDb = [] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " dB"; };
-    auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
-    for (auto [id, name] : { std::pair<const char*, const char*> { ids::eqLow, "EQ Low" }, { ids::eqMid, "EQ Mid" }, { ids::eqHigh, "EQ High" } })
-        p.push_back (std::make_unique<P> (ParameterID { id, 1 }, name, NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
-    { NormalisableRange<float> r (40, 400); r.setSkewForCentre (120);
-      p.push_back (std::make_unique<P> (ParameterID { ids::eqLoHz, 1 }, "EQ Low Freq", r, 120.0f, A().withStringFromValueFunction (hz))); }
-    { NormalisableRange<float> r (300, 6000); r.setSkewForCentre (1500);
-      p.push_back (std::make_unique<P> (ParameterID { ids::eqMidHz, 1 }, "EQ Mid Freq", r, 1500.0f, A().withStringFromValueFunction (hz))); }
-    { NormalisableRange<float> r (3000, 18000); r.setSkewForCentre (10000);
-      p.push_back (std::make_unique<P> (ParameterID { ids::eqHiHz, 1 }, "EQ High Freq", r, 5500.0f, A().withStringFromValueFunction (hz))); }
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::eqChar, 1 }, "EQ Character", StringArray { "Clean", "Smooth", "Vintage" }, 0));
-    p.push_back (std::make_unique<P> (ParameterID { ids::eqAir, 1 }, "EQ Air", NormalisableRange<float> (0, 100, 0.5f), 0.0f,
-                                      A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + "%"; })));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::airMode, 1 }, "Air Style", StringArray { "Air 1", "Air 2", "Modern", "Vintage" }, 0));
-    p.push_back (std::make_unique<P> (ParameterID { ids::sat, 1 }, "Saturation", NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::satMode, 1 }, "Saturation Mode", StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" }, 0));
-    p.push_back (std::make_unique<P> (ParameterID { ids::satTrim, 1 }, "Saturation Trim", NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
-    p.push_back (std::make_unique<P> (ParameterID { ids::satMix, 1 }, "Saturation Mix", NormalisableRange<float> (0, 100, 0.1f), 100.0f, A().withStringFromValueFunction (pct)));
+    // COMP / DE-ESS / EQ / SAT come twice: the second instance's ids end in "2"
+    for (int inst = 0; inst < 2; ++inst)
     {
-        NormalisableRange<float> fr (20, 20000); fr.setSkewForCentre (630);   // log-like: 630 Hz is the geometric centre of 20 Hz..20 kHz
+        const auto I = [inst] (const char* id) { return inst ? String (id) + "2" : String (id); };
+        const String N = inst ? " 2" : "";
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::comp), 1 }, String ("Comp") + N, NormalisableRange<float> (0, 40, 0.1f), 0.0f,
+                                          A().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? String ("OFF") : String (v, 1); })));
+        p.push_back (std::make_unique<AudioParameterBool> (ParameterID { I (ids::compAuto), 1 }, String ("Comp Auto Gain") + N, true));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::compChar), 1 }, String ("Comp Character") + N, StringArray { "Classic", "76", "1B", "2B", "XV" }, 0));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::deess), 1 }, String ("De-Ess") + N, NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::deessThresh), 1 }, String ("De-Ess Threshold") + N, NormalisableRange<float> (-60, 0, 0.1f), -35.0f,
+                                          A().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::deessMode), 1 }, String ("De-Ess Mode") + N, StringArray { "Smart", "Smart 2", "Manual" }, 0));
+        NormalisableRange<float> cutR (0, 300); cutR.setSkewForCentre (80);
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::eqCut), 1 }, String ("EQ Cut") + N, cutR, 0.0f,
+                                          A().withStringFromValueFunction ([] (float v, int) { return v < 20 ? String ("OFF") : String (roundToInt (v)) + " Hz"; })));
+        auto eqDb = [] (float v, int) { return (v > 0 ? "+" : "") + String (v, 1) + " dB"; };
         auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
-        p.push_back (std::make_unique<P> (ParameterID { ids::satLo, 1 }, "Saturation Low Limit", fr, 60.0f, A().withStringFromValueFunction (hz)));
-        p.push_back (std::make_unique<P> (ParameterID { ids::satHi, 1 }, "Saturation High Limit", fr, 20000.0f, A().withStringFromValueFunction (hz)));
+        for (auto [id, name] : { std::pair<const char*, const char*> { ids::eqLow, "EQ Low" }, { ids::eqMid, "EQ Mid" }, { ids::eqHigh, "EQ High" } })
+            p.push_back (std::make_unique<P> (ParameterID { I (id), 1 }, String (name) + N, NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
+        { NormalisableRange<float> r (40, 400); r.setSkewForCentre (120);
+          p.push_back (std::make_unique<P> (ParameterID { I (ids::eqLoHz), 1 }, String ("EQ Low Freq") + N, r, 120.0f, A().withStringFromValueFunction (hz))); }
+        { NormalisableRange<float> r (300, 6000); r.setSkewForCentre (1500);
+          p.push_back (std::make_unique<P> (ParameterID { I (ids::eqMidHz), 1 }, String ("EQ Mid Freq") + N, r, 1500.0f, A().withStringFromValueFunction (hz))); }
+        { NormalisableRange<float> r (3000, 18000); r.setSkewForCentre (10000);
+          p.push_back (std::make_unique<P> (ParameterID { I (ids::eqHiHz), 1 }, String ("EQ High Freq") + N, r, 5500.0f, A().withStringFromValueFunction (hz))); }
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::eqChar), 1 }, String ("EQ Character") + N, StringArray { "Clean", "Smooth", "Vintage" }, 0));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::eqAir), 1 }, String ("EQ Air") + N, NormalisableRange<float> (0, 100, 0.5f), 0.0f,
+                                          A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)) + "%"; })));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::airMode), 1 }, String ("Air Style") + N, StringArray { "Air 1", "Air 2", "Modern", "Vintage" }, 0));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::sat), 1 }, String ("Saturation") + N, NormalisableRange<float> (0, 100, 0.1f), 0.0f, A().withStringFromValueFunction (pct)));
+        p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { I (ids::satMode), 1 }, String ("Saturation Mode") + N, StringArray { "Clean", "Even", "Odd", "Crush", "Tube", "Class A", "Model B" }, 0));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::satTrim), 1 }, String ("Saturation Trim") + N, NormalisableRange<float> (-12, 12, 0.1f), 0.0f, A().withStringFromValueFunction (eqDb)));
+        p.push_back (std::make_unique<P> (ParameterID { I (ids::satMix), 1 }, String ("Saturation Mix") + N, NormalisableRange<float> (0, 100, 0.1f), 100.0f, A().withStringFromValueFunction (pct)));
+        {
+            NormalisableRange<float> fr (20, 20000); fr.setSkewForCentre (630);   // log-like: 630 Hz is the geometric centre of 20 Hz..20 kHz
+            auto hz = [] (float v, int) { return v >= 1000 ? String (v / 1000, 1) + " kHz" : String (roundToInt (v)) + " Hz"; };
+            p.push_back (std::make_unique<P> (ParameterID { I (ids::satLo), 1 }, String ("Saturation Low Limit") + N, fr, 60.0f, A().withStringFromValueFunction (hz)));
+            p.push_back (std::make_unique<P> (ParameterID { I (ids::satHi), 1 }, String ("Saturation High Limit") + N, fr, 20000.0f, A().withStringFromValueFunction (hz)));
+        }
     }
     // Delta listen: index 0 off, 1 whole plugin, 2 + smpl::Module id (order matches the enum)
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::delta, 1 }, "Delta",
-                 StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat" }, 0));
+                 StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat", "Comp 2", "De-Ess 2", "EQ 2", "Sat 2" }, 0));
     {
-        static const char* names[] = { "Low Cut On", "Gate On", "Level On", "Shape On", "Comp On", "De-Ess On", "EQ On", "Sat On" };
+        static const char* names[] = { "Low Cut On", "Gate On", "Level On", "Shape On", "Comp On", "De-Ess On", "EQ On", "Sat On", "Comp 2 On", "De-Ess 2 On", "EQ 2 On", "Sat 2 On" };
         for (int id = 0; id < smpl::kNumModules; ++id)
             p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::moduleOn (id), 1 }, names[id], true));
     }
@@ -104,6 +113,13 @@ SmplLvlProcessor::SmplLvlProcessor()
             apvts.getRawParameterValue (ids::satLo), apvts.getRawParameterValue (ids::satHi), apvts.getRawParameterValue (ids::satTrim), apvts.getRawParameterValue (ids::satMix),
             apvts.getRawParameterValue (ids::eqAir), apvts.getRawParameterValue (ids::airMode) };
     for (int id = 0; id < smpl::kNumModules; ++id) modOn[(size_t) id] = apvts.getRawParameterValue (ids::moduleOn (id));
+    for (int i = 0; i < 2; ++i)
+    {
+        auto g = [&] (const char* id) { return apvts.getRawParameterValue (i ? String (id) + "2" : String (id)); };
+        inst[i] = { g (ids::comp), g (ids::compAuto), g (ids::compChar), g (ids::deess), g (ids::deessThresh), g (ids::deessMode),
+                    g (ids::eqCut), g (ids::eqLow), g (ids::eqMid), g (ids::eqHigh), g (ids::eqLoHz), g (ids::eqMidHz), g (ids::eqHiHz), g (ids::eqChar), g (ids::eqAir), g (ids::airMode),
+                    g (ids::sat), g (ids::satMode), g (ids::satLo), g (ids::satHi), g (ids::satTrim), g (ids::satMix) };
+    }
     stereoAmt = apvts.getRawParameterValue (ids::stereo); stereoOn = apvts.getRawParameterValue (ids::stereoOn);
 }
 
@@ -172,6 +188,23 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     if (off (smpl::kDeEss))  p.deessAmount = 0;
     if (off (smpl::kEq))     { p.eqLowDb = p.eqMidDb = p.eqHighDb = 0; p.eqMode = 0; p.eqAir = 0; }
     if (off (smpl::kSat))    p.satAmount = 0;
+    p.eqCutHz = cutHz (inst[0]); if (off (smpl::kEq)) p.eqCutHz = 0;
+    smpl::Params p2 = p;   // second instances: same fields, their own values
+    {
+        const auto& r = inst[1];
+        p2.compDb = r.comp->load(); p2.compAutoGain = r.compAuto->load() > 0.5f; p2.compChar = (int) r.compChar->load();
+        p2.deessAmount = r.deess->load() / 100.0f; p2.deessThreshDb = r.deessThresh->load(); p2.deessMode = (int) r.deessMode->load();
+        p2.eqCutHz = cutHz (r);
+        p2.eqLowDb = r.eqLow->load(); p2.eqMidDb = r.eqMid->load(); p2.eqHighDb = r.eqHigh->load();
+        p2.eqLoHz = r.eqLoHz->load(); p2.eqMidHz = r.eqMidHz->load(); p2.eqHiHz = r.eqHiHz->load(); p2.eqMode = (int) r.eqChar->load();
+        p2.eqAir = r.eqAir->load() / 100.0f; p2.airMode = (int) r.airMode->load();
+        p2.satAmount = r.sat->load() / 100.0f; p2.satMode = (int) r.satMode->load();
+        p2.satTrimDb = r.satTrim->load(); p2.satMix = r.satMix->load() / 100.0f; p2.satLoHz = r.satLo->load(); p2.satHiHz = r.satHi->load();
+        if (off (smpl::kComp2))  p2.compDb = 0;
+        if (off (smpl::kDeEss2)) p2.deessAmount = 0;
+        if (off (smpl::kEq2))    { p2.eqLowDb = p2.eqMidDb = p2.eqHighDb = 0; p2.eqMode = 0; p2.eqAir = 0; p2.eqCutHz = 0; }
+        if (off (smpl::kSat2))   p2.satAmount = 0;
+    }
 
     const int n = buffer.getNumSamples(), nch = jmax (1, getTotalNumOutputChannels());
     const bool feed = analyzerWanted.load();
@@ -189,11 +222,11 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
             }
         };
         mono (specIn);
-        engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p);
+        engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p, &p2);
         mono (specOut);
         specFifo.finishedWrite (n1 + n2);
     }
-    else engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p);
+    else engine.process (buffer.getArrayOfWritePointers(), getTotalNumOutputChannels(), n, p, &p2);
 }
 
 void SmplLvlProcessor::getStateInformation (MemoryBlock& destData)
@@ -221,15 +254,85 @@ void SmplLvlProcessor::setOrder (const smpl::Order& o)
     String s;
     for (int id : o) s << id << ",";
     apvts.state.setProperty ("order", s.dropLastCharacters (1), nullptr);
+    apvts.state.setProperty ("orderV", 2, nullptr);
+}
+
+// parameter ids that belong to a module (base ids; the second instance adds "2")
+StringArray SmplLvlProcessor::moduleParams (int id)
+{
+    StringArray a;
+    switch (smpl::baseModule (id))
+    {
+        case smpl::kLowCut: a = { ids::lowCut }; break;
+        case smpl::kGate:   a = { ids::gate, ids::gateMode }; break;
+        case smpl::kLevel:  a = { ids::level, ids::target }; break;
+        case smpl::kShape:  a = { ids::shape, ids::tone, ids::shapeSpeed, ids::shapeBoost, ids::shapeCut, ids::shapeDynamic, ids::shapeLo, ids::shapeHi }; break;
+        case smpl::kComp:   a = { ids::comp, ids::compAuto, ids::compChar }; break;
+        case smpl::kDeEss:  a = { ids::deess, ids::deessThresh, ids::deessMode }; break;
+        case smpl::kEq:     a = { ids::eqCut, ids::eqLow, ids::eqMid, ids::eqHigh, ids::eqLoHz, ids::eqMidHz, ids::eqHiHz, ids::eqChar, ids::eqAir, ids::airMode }; break;
+        case smpl::kSat:    a = { ids::sat, ids::satMode, ids::satLo, ids::satHi, ids::satTrim, ids::satMix }; break;
+        default: break;
+    }
+    if (smpl::instanceOf (id)) for (auto& s : a) s << "2";
+    a.add (ids::moduleOn (id));
+    return a;
+}
+
+// add a module at slot index pos (-1 = end); a type already in the chain gets its second instance. Starts from defaults.
+int SmplLvlProcessor::addModule (int base, int pos)
+{
+    auto o = getOrder();
+    int id = base;
+    if (o.has (base)) { id = smpl::secondOf (base); if (id < 0 || o.has (id)) return -1; }
+    if (o.n >= smpl::kNumModules) return -1;
+    for (auto& pid : moduleParams (id))
+        if (auto* q = apvts.getParameter (pid)) q->setValueNotifyingHost (q->getDefaultValue());
+    smpl::Order n;
+    pos = pos < 0 || pos > o.n ? o.n : pos;
+    for (int k = 0; k <= o.n; ++k) { if (k == pos) n.push (id); if (k < o.n) n.push (o[(size_t) k]); }
+    setOrder (n);
+    return id;
+}
+
+// remove a module; removing the first of a pair promotes the second (its settings move to the first's parameters)
+void SmplLvlProcessor::removeModule (int id)
+{
+    auto o = getOrder();
+    if (! o.has (id)) return;
+    const int second = smpl::secondOf (id);
+    auto* delta = apvts.getParameter (ids::delta);
+    const int dsel = (int) raw.delta->load();
+    smpl::Order n;
+    if (second >= 0 && o.has (second))
+    {
+        const auto from = moduleParams (second), to = moduleParams (id);
+        for (int k = 0; k < to.size(); ++k)
+            if (auto* a = apvts.getParameter (to[k])) if (auto* b = apvts.getParameter (from[k])) a->setValueNotifyingHost (b->getValue());
+        for (int m : o) if (m != id) n.push (m == second ? id : m);
+        if (dsel == 2 + second) delta->setValueNotifyingHost (delta->convertTo0to1 ((float) (2 + id)));
+        else if (dsel == 2 + id) delta->setValueNotifyingHost (0);
+    }
+    else
+    {
+        for (int m : o) if (m != id) n.push (m);
+        if (dsel == 2 + id) delta->setValueNotifyingHost (0);
+    }
+    setOrder (n);
 }
 
 void SmplLvlProcessor::loadOrderFromState()
 {
-    auto t = StringArray::fromTokens (apvts.state.getProperty ("order", "").toString(), ",", "");
-    if (t.size() == 5) t.insert (jmax (0, t.indexOf ("4")), "5");   // sessions from before the de-esser: put it before COMP
-    if (t.size() == 6) { t.add ("6"); t.add ("7"); }                    // sessions from before EQ and SAT: add them at the end
-    smpl::Order o = smpl::kDefaultOrder;
-    if (t.size() == smpl::kNumModules) for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = t[k].getIntValue();
+    const auto prop = apvts.state.getProperty ("order", "<none>").toString();
+    if (prop == "<none>") { orderPacked = pack (smpl::kDefaultOrder); return; }
+    auto t = StringArray::fromTokens (prop, ",", "");
+    t.removeEmptyStrings();
+    if (apvts.state.getProperty ("orderV", 0).operator int() < 2)   // sessions from before the modular chain (fixed lists)
+    {
+        if (t.size() == 5) t.insert (jmax (0, t.indexOf ("4")), "5");   // before the de-esser: put it before COMP
+        if (t.size() == 6) { t.add ("6"); t.add ("7"); }                    // before EQ and SAT: add them at the end
+    }
+    smpl::Order o;
+    for (auto& v : t) o.push (v.getIntValue());
     if (smpl::Engine::validOrder (o)) orderPacked = pack (o);
 }
 
