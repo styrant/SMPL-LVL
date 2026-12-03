@@ -75,8 +75,9 @@ public:
     bool voiced() const { return lastVoiced; }
 
     // speed, humanize 0..1; key 0 = C; scale 0 chromatic, 1 major, 2 minor
-    void setParams (double speed01, int keyIdx, int scaleIdx, double humanize01)
+    void setParams (double speed01, int keyIdx, int scaleIdx, double humanize01, bool bypassed = false)
     {
+        bypass = bypassed;
         speed = std::clamp (speed01, 0.0, 1.0); key = ((keyIdx % 12) + 12) % 12; scale = scaleIdx; hum = std::clamp (humanize01, 0.0, 1.0);
     }
 
@@ -106,7 +107,7 @@ public:
         // output: the input time n - lat
         const long long t = n - lat;
         const int r = (int) (t & msk);
-        const double v = voicedAt (t) ? 1.0 : 0.0;
+        const double v = ! bypass && voicedAt (t) ? 1.0 : 0.0;
         voicedMix += (v - voicedMix) * vmA;
         const double ws = wsum[(size_t) r];
         for (int c = 0; c < numCh; ++c)
@@ -142,7 +143,7 @@ private:
     double speed = 0.75, hum = 0.2; int key = 0, scale = 1;
     double lastHz = 0, lastCents = 0; bool lastVoiced = false;
     double vmA = 0.002;
-    bool snapPeaks = false;
+    bool snapPeaks = false, bypass = false;
 
     // --- detector (YIN, cumulative mean normalised difference)
     void analyse()

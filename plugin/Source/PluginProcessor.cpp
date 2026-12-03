@@ -78,12 +78,17 @@ AudioProcessorValueTreeState::ParameterLayout SmplLvlProcessor::createLayout()
     }
     // Delta listen: index 0 off, 1 whole plugin, 2 + smpl::Module id (order matches the enum)
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::delta, 1 }, "Delta",
-                 StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat", "Comp 2", "De-Ess 2", "EQ 2", "Sat 2" }, 0));
+                 StringArray { "Off", "All", "Low Cut", "Gate", "Level", "Shape", "Comp", "De-Ess", "EQ", "Sat", "Comp 2", "De-Ess 2", "EQ 2", "Sat 2", "Tune" }, 0));
     {
-        static const char* names[] = { "Low Cut On", "Gate On", "Level On", "Shape On", "Comp On", "De-Ess On", "EQ On", "Sat On", "Comp 2 On", "De-Ess 2 On", "EQ 2 On", "Sat 2 On" };
+        static const char* names[] = { "Low Cut On", "Gate On", "Level On", "Shape On", "Comp On", "De-Ess On", "EQ On", "Sat On", "Comp 2 On", "De-Ess 2 On", "EQ 2 On", "Sat 2 On", "Tune On" };
         for (int id = 0; id < smpl::kNumModules; ++id)
             p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::moduleOn (id), 1 }, names[id], true));
     }
+    // TUNE
+    p.push_back (std::make_unique<P> (ParameterID { ids::tuneSpeed, 1 }, "Tune Speed", NormalisableRange<float> (0, 100, 0.1f), 75.0f, A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)); })));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::tuneKey, 1 }, "Tune Key", StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { ids::tuneScale, 1 }, "Tune Scale", StringArray { "Chromatic", "Major", "Minor" }, 1));
+    p.push_back (std::make_unique<P> (ParameterID { ids::tuneHum, 1 }, "Tune Humanize", NormalisableRange<float> (0, 100, 0.1f), 20.0f, A().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v)); })));
     // FX page
     p.push_back (std::make_unique<P> (ParameterID { ids::stereo, 1 }, "Stereo Width", NormalisableRange<float> (0, 100, 0.1f), 50.0f, A().withStringFromValueFunction (pct)));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { ids::stereoOn, 1 }, "Stereo On", false));
@@ -120,13 +125,14 @@ SmplLvlProcessor::SmplLvlProcessor()
                     g (ids::eqCut), g (ids::eqLow), g (ids::eqMid), g (ids::eqHigh), g (ids::eqLoHz), g (ids::eqMidHz), g (ids::eqHiHz), g (ids::eqChar), g (ids::eqAir), g (ids::airMode),
                     g (ids::sat), g (ids::satMode), g (ids::satLo), g (ids::satHi), g (ids::satTrim), g (ids::satMix) };
     }
+    tSpeed = apvts.getRawParameterValue (ids::tuneSpeed); tKey = apvts.getRawParameterValue (ids::tuneKey); tScale = apvts.getRawParameterValue (ids::tuneScale); tHum = apvts.getRawParameterValue (ids::tuneHum);
     stereoAmt = apvts.getRawParameterValue (ids::stereo); stereoOn = apvts.getRawParameterValue (ids::stereoOn);
 }
 
 void SmplLvlProcessor::prepareToPlay (double sampleRate, int)
 {
     engine.prepare (sampleRate);
-    setLatencySamples (engine.latency());
+    setLatencySamples (engine.latencyFor (getOrder()));
 }
 
 bool SmplLvlProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -189,6 +195,7 @@ void SmplLvlProcessor::run (AudioBuffer<float>& buffer, bool forceBypass)
     if (off (smpl::kEq))     { p.eqLowDb = p.eqMidDb = p.eqHighDb = 0; p.eqMode = 0; p.eqAir = 0; }
     if (off (smpl::kSat))    p.satAmount = 0;
     p.eqCutHz = cutHz (inst[0]); if (off (smpl::kEq)) p.eqCutHz = 0;
+    p.tuneSpeed = tSpeed->load() / 100.0f; p.tuneKey = (int) tKey->load(); p.tuneScale = (int) tScale->load(); p.tuneHum = tHum->load() / 100.0f; p.tuneOn = ! off (smpl::kTune);
     smpl::Params p2 = p;   // second instances: same fields, their own values
     {
         const auto& r = inst[1];
@@ -255,6 +262,7 @@ void SmplLvlProcessor::setOrder (const smpl::Order& o)
     for (int id : o) s << id << ",";
     apvts.state.setProperty ("order", s.dropLastCharacters (1), nullptr);
     apvts.state.setProperty ("orderV", 2, nullptr);
+    setLatencySamples (engine.latencyFor (o));   // changes only when TUNE joins or leaves the chain
 }
 
 // parameter ids that belong to a module (base ids; the second instance adds "2")
@@ -270,6 +278,7 @@ StringArray SmplLvlProcessor::moduleParams (int id)
         case smpl::kComp:   a = { ids::comp, ids::compAuto, ids::compChar }; break;
         case smpl::kDeEss:  a = { ids::deess, ids::deessThresh, ids::deessMode }; break;
         case smpl::kEq:     a = { ids::eqCut, ids::eqLow, ids::eqMid, ids::eqHigh, ids::eqLoHz, ids::eqMidHz, ids::eqHiHz, ids::eqChar, ids::eqAir, ids::airMode }; break;
+        case smpl::kTune:   a = { ids::tuneSpeed, ids::tuneKey, ids::tuneScale, ids::tuneHum }; break;
         case smpl::kSat:    a = { ids::sat, ids::satMode, ids::satLo, ids::satHi, ids::satTrim, ids::satMix }; break;
         default: break;
     }
@@ -334,6 +343,7 @@ void SmplLvlProcessor::loadOrderFromState()
     smpl::Order o;
     for (auto& v : t) o.push (v.getIntValue());
     if (smpl::Engine::validOrder (o)) orderPacked = pack (o);
+    setLatencySamples (engine.latencyFor (getOrder()));
 }
 
 AudioProcessorEditor* SmplLvlProcessor::createEditor() { return new SmplLvlEditor (*this); }

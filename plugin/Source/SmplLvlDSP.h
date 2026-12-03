@@ -13,6 +13,7 @@
 
 #include "SmplDeEss.h"
 #include "SmplEqSat.h"
+#include "SmplTune.h"
 
 #include <algorithm>
 #include <array>
@@ -101,9 +102,9 @@ struct PinkGen   // Paul Kellett's refined pink filter
 
 // Ids 8..11 are the second instance of COMP / DE-ESS / EQ / SAT.
 enum Module { kLowCut = 0, kGate = 1, kLevel = 2, kShape = 3, kComp = 4, kDeEss = 5, kEq = 6, kSat = 7,
-              kComp2 = 8, kDeEss2 = 9, kEq2 = 10, kSat2 = 11, kNumModules = 12 };
+              kComp2 = 8, kDeEss2 = 9, kEq2 = 10, kSat2 = 11, kTune = 12, kNumModules = 13 };
 constexpr int baseModule (int id) { return id == kComp2 ? kComp : id == kDeEss2 ? kDeEss : id == kEq2 ? kEq : id == kSat2 ? kSat : id; }
-constexpr int instanceOf (int id) { return id >= kComp2 ? 1 : 0; }
+constexpr int instanceOf (int id) { return id >= kComp2 && id <= kSat2 ? 1 : 0; }
 constexpr int secondOf (int id) { return id == kComp ? kComp2 : id == kDeEss ? kDeEss2 : id == kEq ? kEq2 : id == kSat ? kSat2 : -1; }
 
 // Variable-length chain: n module ids in signal order, each id at most once.
@@ -158,6 +159,7 @@ struct Params
     bool  bypass = false;
     bool  matchedBypass = false;  // hear the dry input at the processed loudness (processing keeps running)
     int   delta = 0;              // 0 off, 1 whole plugin (processed - dry), 2 + module id: that module's output - its input
+    float tuneSpeed = 0.75f, tuneHum = 0.2f; int tuneKey = 0, tuneScale = 1; bool tuneOn = true;   // TUNE
     float stereoWidth = 0;        // FX: STEREO amount 0..1 (0 = off), after the module chain
 };
 
@@ -173,7 +175,7 @@ public:
     // Telemetry for the UI (written on the audio thread, read on the message thread).
     struct Telemetry
     {
-        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 };
+        std::atomic<float> inDb { -120 }, outDb { -120 }, detDb { -120 }, gainDb { 0 }, compGr { 0 }, compGain { 0 }, deessGr { 0 }, compGr2 { 0 }, compGain2 { 0 }, deessGr2 { 0 }, tuneHz { 0 }, tuneCents { 0 };
         std::atomic<bool>  gated { false }, shaperOn { false };
         std::atomic<int>   numBands { 0 };
         std::array<std::atomic<float>, kMaxBands> band {};
@@ -197,8 +199,10 @@ public:
         for (auto& e : eq3I) e.prepare (sr);
         for (auto& t : satSt) t.sat.prepare (sr);
         prepareComp();
-        for (auto& d : dryDly) d.assign ((size_t) latency() + 1, 0.0);
-        for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) latency() + 1, 0.0); dOut[c].assign ((size_t) latency() + 1, 0.0); padBuf[c].assign ((size_t) latency() + 1, 0.0); }
+        tuner.prepare (sr);
+        curLat = latencyFor (order);
+        for (auto& d : dryDly) d.assign ((size_t) maxLatency() + 1, 0.0);
+        for (int c = 0; c < kMaxCh; ++c) { dPre[c].assign ((size_t) maxLatency() + 1, 0.0); dOut[c].assign ((size_t) maxLatency() + 1, 0.0); padBuf[c].assign ((size_t) maxLatency() + 1, 0.0); }
         dPos = 0;
         stBuf.assign ((size_t) std::max (1, (int) std::lround (kStereoDelayS * sr)), 0.0);
         lcCur = kLcIdle; lcSet = -1; lcActive = false;
@@ -220,6 +224,7 @@ public:
         for (auto& e : eqCut) { for (auto& f : e.f) f.reset(); e.cur = kLcIdle; e.set = -1; e.active = false; }
         for (auto& b : padBuf) std::fill (b.begin(), b.end(), 0.0);
         for (auto& d : dryDly) std::fill (d.begin(), d.end(), 0.0);
+        tuner.reset();
         dryPos = 0;
         for (auto& c : lc) for (auto& b : c) b.reset();
         for (auto& b : ana) for (auto& f : b) f.reset();
@@ -260,7 +265,8 @@ public:
         }
 
         if (! validOrder (p.order)) return;
-        if (! orderInit) { order = p.order; orderInit = true; }
+        if (! orderInit) { order = p.order; orderInit = true; curLat = latencyFor (order); }
+        tuner.setParams (p.tuneSpeed, p.tuneKey, p.tuneScale, p.tuneHum, ! p.tuneOn);
 
         const bool shOn = p.shape > 0;
         const Params* PI[2] = { &p, p2 ? p2 : &p };
@@ -285,7 +291,7 @@ public:
             for (int s = done; s < done + len; ++s)
             {
                 // order changes: fade out, swap, fade back in
-                if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; enterChain (order, p.order); order = p.order; } }
+                if (p.order != order) { fade -= fadeStep; if (fade <= 0) { fade = 0; enterChain (order, p.order); order = p.order; curLat = latencyFor (order); } }
                 else fade = std::min (1.0, fade + fadeStep);
 
                 double x[kMaxCh], dry[kMaxCh];
@@ -314,6 +320,7 @@ public:
                         case kSat:    satModule (x, numCh, q); break;
                         case kDeEss:  DS->process (x, numCh, q.deessAmount, q.deessThreshDb, q.deessMode); break;
                         case kComp:   compModule (x, numCh, q, compOnI[inst]); break;
+                        case kTune:   tuner.process (x, numCh); break;
                         default: break;
                     }
                     latUpTo += moduleLatency (id);
@@ -391,9 +398,9 @@ public:
     inline void delayDry (float* const* ch, int numCh, int s, double* out)
     {
         const int L = (int) dryDly[0].size();
-        const int rd = (dryPos + 1) % L;
+        const int rd = (dryPos - std::min (curLat, L - 1) + L) % L;
         for (int c = 0; c < numCh; ++c) { dryDly[c][(size_t) dryPos] = ch[c][s]; out[c] = dryDly[c][(size_t) rd]; }
-        dryPos = rd;
+        dryPos = (dryPos + 1) % L;
     }
 
     static bool validOrder (const Order& o)
@@ -406,8 +413,12 @@ public:
 
     double calibration() const { return cal; }
     // fixed: room for two of each latent module (de-ess, sat, comp); unused room is padded at the end of the chain
-    int latency() const { return 2 * (deessI[0].latency() + Saturator::kLatency + compLA); }
-    int moduleLatency (int id) const { const int b = baseModule (id); return b == kDeEss ? deessI[0].latency() : b == kSat ? Saturator::kLatency : b == kComp ? compLA : 0; }
+    int baseLatency() const { return 2 * (deessI[0].latency() + Saturator::kLatency + compLA); }
+    // TUNE's latency counts only while TUNE is in the chain
+    int latencyFor (const Order& o) const { return baseLatency() + (o.has (kTune) ? tuner.latency() : 0); }
+    int maxLatency() const { return baseLatency() + tuner.latency(); }
+    int latency() const { return curLat; }
+    int moduleLatency (int id) const { const int b = baseModule (id); return b == kDeEss ? deessI[0].latency() : b == kSat ? Saturator::kLatency : b == kComp ? compLA : b == kTune ? tuner.latency() : 0; }
 
 private:
     static constexpr int kSub = 32;
@@ -418,6 +429,8 @@ private:
     Order order = kDefaultOrder;
     DeEsser deessI[2]; DeEsser* DS = &deessI[0];
     Eq3 eq3I[2]; Eq3* EQ = &eq3I[0];
+    Tuner tuner;
+    int curLat = 0;
     std::vector<double> dryDly[kMaxCh];   // delays the dry/bypass path by the de-esser latency
     int dryPos = 0;
     bool orderInit = false;
@@ -819,6 +832,7 @@ private:
     {
         tele.compGr = (float) compSt[0].cGr;  tele.compGr2 = (float) compSt[1].cGr;
         tele.compGain = (float) compSt[0].cNet; tele.compGain2 = (float) compSt[1].cNet;
+        tele.tuneHz = (float) (order.has (kTune) ? tuner.detectedHz() : 0.0); tele.tuneCents = (float) tuner.correctionCents();
         tele.deessGr = (float) deessI[0].reductionDb(); tele.deessGr2 = (float) deessI[1].reductionDb();
         tele.inDb = (float) (10 * std::log10 (inMs + 1e-12));
         tele.outDb = (float) (10 * std::log10 (outMs + 1e-12));

@@ -1984,7 +1984,7 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
     spectrum = std::make_unique<ui::Spectrum> (*this);
 
     // ---- chain modules: one slot per module id; second instances use the "2" parameters
-    static const char* titles[smpl::kNumModules] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "COMP", "DE-ESS", "EQ", "SAT", "COMP 2", "DE-ESS 2", "EQ 2", "SAT 2" };
+    static const char* titles[smpl::kNumModules] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "COMP", "DE-ESS", "EQ", "SAT", "COMP 2", "DE-ESS 2", "EQ 2", "SAT 2", "TUNE" };
     const auto intFmt = [] (float v) { return v < 0.05f ? String ("OFF") : String (roundToInt (v)); };
     for (int id = 0; id < smpl::kNumModules; ++id)
     {
@@ -2150,6 +2150,32 @@ SmplLvlEditor::SmplLvlEditor (SmplLvlProcessor& p) : AudioProcessorEditor (&p), 
                     const int cx = r.getCentreX();
                     f->setBounds (cx - 20, 0, 40, 96);
                     tr->setBounds (cx - 50, 81, 52, 18); mx->setBounds (cx + 6, 81, 44, 18);
+                };
+                break;
+            }
+            case smpl::kTune:
+            {
+                auto* k = knob (ids::tuneSpeed, [] (float v) { return String (roundToInt (v * 100)); });
+                static const char* keys[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+                auto* ky = inBody (std::make_unique<ui::Chip> (*this, prm (ids::tuneKey), "KEY", [] (float v) { return String (keys[jlimit (0, 11, roundToInt (v))]); }));
+                auto* hm = inBody (std::make_unique<ui::Chip> (*this, prm (ids::tuneHum), "HUM", [] (float v) { return String (roundToInt (v)); }));
+                auto* rd = inBody (std::make_unique<ui::Readout> (*this));
+                rd->fontSize = 11.0f; m.live = rd;
+                rd->text = [this]
+                {
+                    const float hz = proc.engine.tele.tuneHz.load();
+                    if (hz <= 0) return String (CharPointer_UTF8 ("\xe2\x80\x93"));
+                    const double mi = 69 + 12 * std::log2 (hz / 440.0); const int nn = (int) std::lround (mi);
+                    const int c = (int) std::lround ((mi - nn) * 100);
+                    return String (keys[(nn % 12 + 12) % 12]) + String (nn / 12 - 1) + "  " + (c > 0 ? "+" : "") + String (c);
+                };
+                mode (ids::tuneScale, { "Chromatic", "Major", "Minor" });
+                sl.layout = [k, ky, hm, rd] (Rectangle<int> r)
+                {
+                    const int cx = r.getCentreX();
+                    rd->setBounds (0, 1, r.getWidth(), 14);
+                    k->setBounds (cx - 33, 3, 66, 88);
+                    ky->setBounds (cx - 46, 81, 44, 18); hm->setBounds (cx + 2, 81, 44, 18);
                 };
                 break;
             }
@@ -2394,11 +2420,11 @@ void SmplLvlEditor::syncOrder()
 void SmplLvlEditor::openPicker (Component& anchor, int pos)
 {
     insertPos = pos;
-    static const int bases[] = { smpl::kLowCut, smpl::kGate, smpl::kLevel, smpl::kShape, smpl::kDeEss, smpl::kComp, smpl::kEq, smpl::kSat };
-    static const char* names[] = { "LOW CUT", "GATE", "LEVEL", "SHAPE", "DE-ESS", "COMP", "EQ", "SAT" };
+    static const int bases[] = { smpl::kLowCut, smpl::kGate, smpl::kTune, smpl::kLevel, smpl::kShape, smpl::kDeEss, smpl::kComp, smpl::kEq, smpl::kSat };
+    static const char* names[] = { "LOW CUT", "GATE", "TUNE", "LEVEL", "SHAPE", "DE-ESS", "COMP", "EQ", "SAT" };
     std::vector<ui::Picker::Item> items;
     const int h = halves (order);
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 9; ++i)
     {
         const int b = bases[i], second = smpl::secondOf (b);
         const int count = (order.has (b) ? 1 : 0) + (second >= 0 && order.has (second) ? 1 : 0), max = second >= 0 ? 2 : 1;
@@ -2545,6 +2571,7 @@ void SmplLvlEditor::timerCallback()
         }
         if (m.live != nullptr) m.live->repaint();
         if (b == smpl::kGate || b == smpl::kComp) m.slot->repaint();
+        if (b == smpl::kTune) m.live->repaint();
     }
     if (advanced->isVisible()) advanced->repaint();
 }

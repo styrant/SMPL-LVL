@@ -10,11 +10,11 @@ namespace ids
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
-                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta", stereo = "stereo", stereoOn = "onStereo", eqCut = "eqCut";
+                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta", stereo = "stereo", stereoOn = "onStereo", eqCut = "eqCut", tuneSpeed = "tuneSpeed", tuneKey = "tuneKey", tuneScale = "tuneScale", tuneHum = "tuneHum";
     // per-module power (indexed by smpl::Module id)
     inline const char* moduleOn (int id)
     {
-        static constexpr const char* n[] = { "onLowCut", "onGate", "onLevel", "onShape", "onComp", "onDeEss", "onEq", "onSat", "onComp2", "onDeEss2", "onEq2", "onSat2" };
+        static constexpr const char* n[] = { "onLowCut", "onGate", "onLevel", "onShape", "onComp", "onDeEss", "onEq", "onSat", "onComp2", "onDeEss2", "onEq2", "onSat2", "onTune" };
         return n[id];
     }
 }
@@ -97,6 +97,7 @@ private:
         std::atomic<float>* eqChar; std::atomic<float>* eqAir; std::atomic<float>* airMode;
         std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix;
     } inst[2] {};
+    std::atomic<float>* tSpeed = nullptr; std::atomic<float>* tKey = nullptr; std::atomic<float>* tScale = nullptr; std::atomic<float>* tHum = nullptr;
     static float cutHz (const Inst& r) { const float v = r.eqCut->load(); return v < 20 ? 0.0f : v; }
     // order: 4 bits per id (12 slots) + count in the top bits
     std::atomic<uint64_t> orderPacked { pack (smpl::kDefaultOrder) };

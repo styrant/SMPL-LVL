@@ -75,7 +75,7 @@ int main (int argc, char** argv)
     if (auto* se = dynamic_cast<SmplLvlEditor*> (ed.get())) se->openAddMenu();
     feed (100);
     snap (juce::String (argv[2]) + "_picker.png");
-    proc.addModule (smpl::kShape);
+    proc.addModule (smpl::kTune, 2);
     feed (300);
     snap (juce::String (argv[2]) + "_full.png");
     proc.removeModule (smpl::kComp);   // promotes COMP 2
