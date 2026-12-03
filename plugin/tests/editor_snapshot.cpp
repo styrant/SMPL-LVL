@@ -49,8 +49,7 @@ int main (int argc, char** argv)
         {
             for (auto* k : c.getChildren())
             {
-                if (k->getHeight() == 173 && k->getY() == 234) k->setVisible ((k->getWidth() > 200) == fx);
-                else if (k->getHeight() == 110 && k->getWidth() == 44) k->setVisible (! fx);
+                if (k->getHeight() == 173 && k->getY() == 250) k->setVisible ((k->getWidth() > 200) == fx);
                 else if (k->getHeight() == 34 && k->getY() == 428) k->setVisible (! fx);
                 else swap (*k, fx);
             }
@@ -67,22 +66,6 @@ int main (int argc, char** argv)
     snap (juce::String (argv[2]) + "_byp.png");
     setP ("matchBypass", 0); setP ("onGate", 1); setP ("onEq", 1);
     feed (100);
-    // modular chain: second COMP, SAT, second EQ after the first module; then the picker; then a full chain
-    proc.addModule (smpl::kComp); proc.addModule (smpl::kSat); proc.addModule (smpl::kEq, 3);
-    setP ("comp2", 6); setP ("compChar2", 3); setP ("eqCut2", 120); setP ("sat", 30);
-    feed (300);
-    snap (juce::String (argv[2]) + "_chain.png");
-    if (auto* se = dynamic_cast<SmplLvlEditor*> (ed.get())) se->openAddMenu();
-    feed (100);
-    snap (juce::String (argv[2]) + "_picker.png");
-    proc.addModule (smpl::kShape);
-    feed (300);
-    snap (juce::String (argv[2]) + "_full.png");
-    proc.removeModule (smpl::kComp);   // promotes COMP 2
-    feed (300);
-    snap (juce::String (argv[2]) + "_promote.png");
-    proc.setOrder (smpl::kDefaultOrder);
-    feed (300);
     // the theme popup (hidden child sized 230 x 158): show it for a second snapshot
     std::function<void (juce::Component&)> openPopup = [&] (juce::Component& c)
     {

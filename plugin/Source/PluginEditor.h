@@ -34,11 +34,6 @@ class DeltaBtn;
 class PowerToggle;
 class PageTabs;
 class FxSend;
-class Chip;
-class AddSlot;
-class PlusBtn;
-class Picker;
-struct Body;
 
 // Fixed-size logical canvas that the editor scales to fit (dynamic resizing).
 struct Content final : juce::Component
@@ -67,7 +62,6 @@ public:
     float getHue() const { return hue; }
 
     SmplLvlProcessor& proc;
-    void openAddMenu();
 
 private:
     void timerCallback() override;
@@ -87,30 +81,21 @@ private:
     std::unique_ptr<ui::IconButton> viewBtn, bypassBtn, cogBtn, matchBtn;
     std::unique_ptr<ui::TrimMeter> inMeter, outMeter;
     std::unique_ptr<ui::Spectrum> spectrum;
+    std::unique_ptr<ui::MeterBar> gateMeter, levelMeter, deessMeter, compMeter;
+    std::unique_ptr<ui::BiSlider> eqLo, eqMid, eqHi, eqAir;
+    std::unique_ptr<ui::Readout> levelRead, eqRead;
+    std::unique_ptr<ui::LowCutSlider> lowCut;
+    std::unique_ptr<ui::GateFader> gate, compF, satF;
+    std::unique_ptr<ui::Knob> level, shape, deessAmt, deessThr, satTrim, satMix;
+    std::unique_ptr<ui::ModeSwitch> gateSel, toneSel, satSel, compSel, eqSel, deessMode, airSel;
+    std::array<std::unique_ptr<ui::DeltaBtn>, smpl::kNumModules> deltaBtns;
+    std::array<std::unique_ptr<ui::PowerToggle>, smpl::kNumModules> powerBtns;
     void refreshGrey();
     std::unique_ptr<ui::IconButton> deltaBtn;
     std::unique_ptr<ui::PresetBar> presetBar;
     std::unique_ptr<juce::ParameterAttachment> deltaAtt;
     int deltaVal = 0;
-    // one slot per module id (only the ones in the chain are shown)
-    struct ModUi
-    {
-        std::unique_ptr<ui::Slot> slot;
-        std::unique_ptr<juce::Component> body;
-        std::vector<std::unique_ptr<juce::Component>> own;
-        ui::DeltaBtn* delta = nullptr; ui::PowerToggle* power = nullptr; ui::MeterBar* meter = nullptr;
-        ui::Knob* deAmt = nullptr; ui::Knob* deThr = nullptr; juce::Component* live = nullptr;
-    };
-    std::array<ModUi, smpl::kNumModules> mods;
-    std::unique_ptr<ui::AddSlot> addSlot;
-    std::unique_ptr<ui::PlusBtn> insBtn;
-    std::unique_ptr<ui::Picker> picker;
-    int insertPos = -1;
-    std::vector<int> sepX;
-    struct Geo { float w, x0; bool full; };
-    Geo geo() const;
-    void syncOrder();
-    void openPicker (juce::Component& anchor, int pos);
+    std::array<std::unique_ptr<ui::Slot>, smpl::kNumModules> slots;   // indexed by smpl::Module id
     smpl::Order order = smpl::kDefaultOrder;
     int dragId = -1;
     int focusModule() const;   // module under the mouse (or being adjusted) -> spectrum zoom
