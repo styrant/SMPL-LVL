@@ -10,11 +10,11 @@ namespace ids
                           target = "target", shapeSpeed = "shapeSpeed", shapeBoost = "shapeBoost", shapeCut = "shapeCut", shapeDynamic = "shapeDynamic", shapeLo = "shapeLo", shapeHi = "shapeHi",
                           comp = "comp", compAuto = "compAuto", compChar = "compChar", deess = "deess", deessThresh = "deessThresh", deessMode = "deessMode", bypass = "bypass", matchBypass = "matchBypass",
                           eqLow = "eqLow", eqMid = "eqMid", eqHigh = "eqHigh", eqLoHz = "eqLoHz", eqMidHz = "eqMidHz", eqHiHz = "eqHiHz", eqChar = "eqChar", eqAir = "eqAir", airMode = "airMode",
-                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta", stereo = "stereo", stereoOn = "onStereo";
+                          sat = "sat", satMode = "satMode", satLo = "satLo", satHi = "satHi", satTrim = "satTrim", satMix = "satMix", delta = "delta", stereo = "stereo", stereoOn = "onStereo", eqCut = "eqCut";
     // per-module power (indexed by smpl::Module id)
     inline const char* moduleOn (int id)
     {
-        static constexpr const char* n[] = { "onLowCut", "onGate", "onLevel", "onShape", "onComp", "onDeEss", "onEq", "onSat" };
+        static constexpr const char* n[] = { "onLowCut", "onGate", "onLevel", "onShape", "onComp", "onDeEss", "onEq", "onSat", "onComp2", "onDeEss2", "onEq2", "onSat2" };
         return n[id];
     }
 }
@@ -65,6 +65,9 @@ public:
     // Signal-chain order (module ids from smpl::Module). Saved with the session; read lock-free by the audio thread.
     smpl::Order getOrder() const;
     void setOrder (const smpl::Order& o);   // message thread
+    int addModule (int base, int pos = -1);  // returns the id added, -1 if it can't be
+    void removeModule (int id);
+    static juce::StringArray moduleParams (int id);
     smpl::Engine engine;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -87,9 +90,18 @@ private:
     } raw {};
     std::atomic<float>* stereoAmt = nullptr; std::atomic<float>* stereoOn = nullptr;   // FX
     std::array<std::atomic<float>*, smpl::kNumModules> modOn {};
-    std::atomic<uint32_t> orderPacked { pack (smpl::kDefaultOrder) };
-    static uint32_t pack (const smpl::Order& o) { uint32_t v = 0; for (int k = 0; k < smpl::kNumModules; ++k) v |= (uint32_t) o[(size_t) k] << (3 * k); return v; }
-    static smpl::Order unpack (uint32_t v) { smpl::Order o {}; for (int k = 0; k < smpl::kNumModules; ++k) o[(size_t) k] = (int) ((v >> (3 * k)) & 7); return o; }
+    struct Inst
+    {
+        std::atomic<float>* comp; std::atomic<float>* compAuto; std::atomic<float>* compChar; std::atomic<float>* deess; std::atomic<float>* deessThresh; std::atomic<float>* deessMode;
+        std::atomic<float>* eqCut; std::atomic<float>* eqLow; std::atomic<float>* eqMid; std::atomic<float>* eqHigh; std::atomic<float>* eqLoHz; std::atomic<float>* eqMidHz; std::atomic<float>* eqHiHz;
+        std::atomic<float>* eqChar; std::atomic<float>* eqAir; std::atomic<float>* airMode;
+        std::atomic<float>* sat; std::atomic<float>* satMode; std::atomic<float>* satLo; std::atomic<float>* satHi; std::atomic<float>* satTrim; std::atomic<float>* satMix;
+    } inst[2] {};
+    static float cutHz (const Inst& r) { const float v = r.eqCut->load(); return v < 20 ? 0.0f : v; }
+    // order: 4 bits per id (12 slots) + count in the top bits
+    std::atomic<uint64_t> orderPacked { pack (smpl::kDefaultOrder) };
+    static uint64_t pack (const smpl::Order& o) { uint64_t v = (uint64_t) o.n << 56; for (int k = 0; k < o.n; ++k) v |= (uint64_t) o[(size_t) k] << (4 * k); return v; }
+    static smpl::Order unpack (uint64_t v) { smpl::Order o; const int n = (int) (v >> 56); for (int k = 0; k < n && k < smpl::kNumModules; ++k) o.push ((int) ((v >> (4 * k)) & 15)); return o; }
     void loadOrderFromState();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SmplLvlProcessor)
