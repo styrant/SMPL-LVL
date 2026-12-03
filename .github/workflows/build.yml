@@ -2,6 +2,8 @@ name: Build plugin (Windows)
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]   # a v* tag publishes a full release (path filters do not apply to tags)
     paths: ["plugin/**", "installer/**", ".github/workflows/build.yml"]
   workflow_dispatch:
 
@@ -126,8 +128,21 @@ jobs:
           name: SMPL-VOX-Windows-Installer
           path: installer/output/*.exe
 
+      - name: Publish full release (v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" installer/output/*.exe installer/output/*.zip             --verify-tag --latest --title "SMPL VOX $VERSION"             --notes "SMPL VOX $VERSION.
+
+          **Install:** run \`SMPL-VOX-$VERSION-Windows-Setup.exe\`. It installs \`SMPL VOX.vst3\` to \`C:\Program Files\Common Files\VST3\`. Then rescan plugins in your DAW.
+          **Manual install:** unzip \`SMPL-VOX-$VERSION-Windows-VST3.zip\` into that folder.
+
+          The installer is not code-signed yet, so Windows SmartScreen may warn: choose *More info* > *Run anyway*."
+
       - name: Publish rolling "latest" pre-release
-        if: env.CAPTURE_ONLY != '1'
+        if: env.CAPTURE_ONLY != '1' && ! startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
